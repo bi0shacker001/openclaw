@@ -1289,6 +1289,45 @@ test.each([
   },
 );
 
+test("saves an automation from a browser paired with a one-time link over Tailscale", async () => {
+  await configureTailscale();
+  const login = "linked@example.test";
+  testTailscaleWhois.value = { login, name: "Linked Person" };
+  const identityPath = deviceIdentityPath("tailscale-link");
+  const { deviceId } = loadOrCreateDeviceIdentity({ path: identityPath });
+  const issued = await issueDeviceBootstrapToken({ profile: CONTROL_UI_OWNER_BOOTSTRAP_PROFILE });
+  const options = {
+    deviceIdentityPath: identityPath,
+    prePairDevice: false,
+    scopes: [...CONTROL_UI_OWNER_BOOTSTRAP_OPERATOR_SCOPES],
+  };
+  await withIdentityServer(async ({ tailscale }) => {
+    const { connected } = await tailscale(login, { ...options, bootstrapToken: issued.token });
+    expectScopes(connected, options.scopes);
+    const { ws, connected: returning } = await tailscale(login, {
+      ...options,
+      deviceToken: responseAuth(connected)?.deviceToken,
+    });
+    expectScopes(returning, options.scopes);
+    const added = await rpcReq<{ id: string }>(ws, "cron.add", {
+      name: "Garden check",
+      schedule: { kind: "every", everyMs: 3_600_000 },
+      sessionTarget: "isolated",
+      wakeMode: "now",
+      payload: { kind: "agentTurn", message: "Check the garden." },
+      delivery: { mode: "none" },
+    });
+    expect(added).toMatchObject({ ok: true });
+    const { jobs } = await loadCronJobsStore(await resolveCronJobsStorePathAsync());
+    expect(
+      jobs.find((job) => job.id === added.payload?.id)?.operatorSource?.source.snapshot,
+    ).toMatchObject({
+      authPolicy: { authMethod: "tailscale", verifiedIdentity: login },
+      device: { deviceId },
+    });
+  });
+});
+
 test("keeps Serve backgrounds scoped to the verified profile", async () => {
   const login = "background@example.com";
   testTailscaleWhois.value = { login, name: "Background reader" };
