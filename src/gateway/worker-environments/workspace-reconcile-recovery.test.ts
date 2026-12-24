@@ -480,6 +480,45 @@ describe("worker workspace reconciliation recovery", () => {
     await expectWorkspaceFiles(local, files);
   });
 
+  it.each([
+    ["document converter", '[diff "document"]\n\ttextconv = echo converted\n'],
+    ["diff display", "[diff]\n\tnoprefix = true\n[color]\n\tui = always\n"],
+  ])("applies and recovers exact bytes with a user's %s settings", async (_name, settings) => {
+    const home = await temporaryDirectory("workspace-recovery-git-config");
+    const attributes = path.join(home, "attributes");
+    const config = path.join(home, "config");
+    await fs.writeFile(attributes, "*.pdf diff=document\n");
+    await fs.writeFile(
+      config,
+      `[core]\n\tattributesFile = ${attributes.replaceAll("\\", "/")}\n${settings}`,
+    );
+    vi.stubEnv("GIT_CONFIG_GLOBAL", config);
+    await drainGlobalSingletonLifecycleState();
+    onTestFinished(async () => {
+      vi.unstubAllEnvs();
+      await drainGlobalSingletonLifecycleState();
+    });
+    await gitInit(local);
+    const baseFiles = {
+      "edited.pdf": Buffer.from("%PDF-1.4\n\0base"),
+      "deleted.pdf": Buffer.from("%PDF-1.4\n\0deleted"),
+    };
+    const remoteFiles = {
+      "edited.pdf": Buffer.from("%PDF-1.4\n\0remote"),
+      "added.pdf": Buffer.from("%PDF-1.4\n\0added"),
+    };
+    await writeWorkspaceFiles(local, baseFiles);
+    await writeWorkspaceFiles(staged, remoteFiles);
+
+    const journal = await applyForRecovery(await manifestFor(local));
+    await expectWorkspaceFiles(local, remoteFiles);
+    await expect(fs.access(path.join(local, "deleted.pdf"))).rejects.toThrow();
+
+    await recoverWorkerWorkspaceReconciliation({ root: local, journal });
+    await expectWorkspaceFiles(local, baseFiles);
+    await expect(fs.access(path.join(local, "added.pdf"))).rejects.toThrow();
+  });
+
   it("ignores derived paths in a journal created before the exclusion", async () => {
     await gitInit(local);
     await writeRootFiles(local, { "file.txt": "base", ":literal.ts": "base literal" });
