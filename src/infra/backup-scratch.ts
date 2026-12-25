@@ -77,7 +77,10 @@ async function claimBackupScratchDirectory(
     ) {
       return { lost: error };
     }
-    await cleanupBackupScratchDirectory(directory, boundary);
+    const cleanup = await cleanupBackupScratchDirectory(directory, boundary);
+    if (isMissingPathError(error) && cleanup.status === "already-reclaimed") {
+      throw new SqliteStagingRetiredError();
+    }
     throw error;
   }
 }
