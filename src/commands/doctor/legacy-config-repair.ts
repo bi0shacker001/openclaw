@@ -1,5 +1,6 @@
 import { readConfigFileSnapshot, replaceConfigFile } from "../../config/config.js";
 import { getDeferredPluginMigrationConfigFacts } from "../../config/deferred-plugin-migration-config.js";
+import { canRepairMainConfig } from "../../config/include-write-boundary.js";
 import type { ConfigWriteOptions } from "../../config/io.types.js";
 import { resolveConfigIncludeWriteBoundary } from "../../config/mutate.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "../../config/types.openclaw.js";

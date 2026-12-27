@@ -14,6 +14,7 @@ import {
 } from "../../../config/deferred-plugin-migration-config.js";
 import { resolveFutureConfigActionBlock } from "../../../config/future-version-guard.js";
 import { isImplicitPrimaryEraConfig } from "../../../config/implicit-primary-era.js";
+import { canRepairMainConfig } from "../../../config/include-write-boundary.js";
 import { isConfigReadFailure } from "../../../config/io.invalid-config.js";
 import { stampConfigWriteMetadata } from "../../../config/io.meta.js";
 import { containsConfigIncludeDirective } from "../../../config/io.read-helpers.js";
