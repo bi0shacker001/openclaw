@@ -763,3 +763,10 @@ export function deleteOrphanedTranscriptIndexRowsInTransaction(db: EngineConnect
     );
   }
 }
+
+export function isUnreadableTranscriptError(error: unknown): boolean {
+  return (
+    error instanceof SyntaxError ||
+    (error instanceof Error && error.name === "SessionTranscriptCorruptionError")
+  );
+}
