@@ -180,7 +180,7 @@ export function assertRequiredAgentDeviceLease(
     !lease ||
     lease.state !== "active" ||
     lease.connected !== true ||
-    lease.executionMode !== "worker-turn" ||
+    lease.executionMode !== "remote-exec" ||
     lease.agentId !== owner.agentId ||
     lease.sessionKey !== owner.sessionKey ||
     lease.profileId !== binding.profileId ||

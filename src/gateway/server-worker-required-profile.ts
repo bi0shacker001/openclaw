@@ -150,7 +150,7 @@ export function createRequiredWorkerSessionPreparation(options: {
               sessionKey: identity.sessionKey!,
               agentId: identity.agentId!,
             },
-            { profileId: required, executionMode: "remote-exec", runSetupScript: false, ...(binding ? {deviceId:binding.deviceId} : {}) },
+            { profileId: required, executionMode: "remote-exec", runSetupScript: false },
             assertPolicyCurrent,
           );
         // Mapped placement must keep the canonical session-row admission alive
@@ -167,7 +167,6 @@ export function createRequiredWorkerSessionPreparation(options: {
             profileId: required,
             executionMode: "remote-exec",
             requiredProfile: required,
-            ...(binding ? {deviceId: binding.deviceId} : {}),
             runSetupScript: false,
             readNativeCredential,
             devicePlacement:

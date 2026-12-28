@@ -58,7 +58,7 @@ export function createWorkerPlacementRedispatch(params: {
     const owner = currentRequiredWorkerSessionOwner(identity);
     const binding = resolveRequiredWorkerBinding(cfg, owner);
     const requiredProfile = resolveRequiredWorkerProfile(cfg, owner);
-    if (binding && (profileId !== binding.profileId || providerId !== DEVICE_WORKER_PROVIDER_ID || nodeDeviceId !== binding.deviceId || executionMode !== "worker-turn")) {
+    if (binding && (profileId !== binding.profileId || providerId !== DEVICE_WORKER_PROVIDER_ID || nodeDeviceId !== binding.deviceId || executionMode !== "remote-exec")) {
       throw new Error("Recovered persona placement does not belong to the required device; no fallback.");
     }
     let devicePlacement: Awaited<ReturnType<WorkerDevicePlacementRequirementResolver>> | undefined;

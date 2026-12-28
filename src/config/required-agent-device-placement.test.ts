@@ -27,7 +27,7 @@ const lease = {
   state: "active",
   connected: true,
   profileId: "secondary",
-  executionMode: "worker-turn",
+  executionMode: "remote-exec",
   deviceId: secondaryDevice,
 };
 
@@ -109,7 +109,7 @@ describe("required per-agent device placement primitive", () => {
     { connected: false },
     { state: "local" },
     { state: "recovering" },
-    { executionMode: "remote-exec" },
+    { executionMode: "worker-turn" },
     { deviceId: mainDevice },
     { profileId: "primary" },
     { agentId: "main" },

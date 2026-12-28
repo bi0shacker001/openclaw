@@ -167,7 +167,7 @@ export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOp
           (binding !== undefined &&
             (live.state !== "active" ||
               !environment ||
-              !isExactAttachedEnvironment(live, environment) ||
+              !isExactAttachedEnvironment(environment, live) ||
               environment.nodeDeviceId !== binding.deviceId ||
               environment.providerId !== DEVICE_WORKER_PROVIDER_ID ||
               workerInferencePlacement(environment) !== "gateway" ||

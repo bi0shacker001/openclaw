@@ -65,8 +65,9 @@ describe("staged per-persona admission slice", () => {
   });
 
   it("requires exact signed device at dispatch and denies move/override/fallback", () => {
-    const request = { profileId: "secondary", deviceId: b, executionMode: "worker-turn" };
+    const request = { profileId: "secondary", deviceId: b, executionMode: "remote-exec" };
     expect(() => assertRequiredWorkerDispatch(staged, request, owner)).not.toThrow();
+    expect(() => assertRequiredWorkerDispatch(staged, { ...request, executionMode: "worker-turn" }, owner)).toThrow();
     expect(() => assertRequiredWorkerDispatch(staged, request)).toThrow();
     expect(() => assertRequiredWorkerDispatch(staged, { ...request, deviceId: a }, owner)).toThrow();
     expect(() => assertRequiredWorkerDispatch(staged, { ...request, deviceId: undefined }, owner)).toThrow();
@@ -85,7 +86,7 @@ describe("staged per-persona admission slice", () => {
     expect(resolveRequiredWorkerProfile(legacy)).toBe("primary");
     expect(resolveRequiredWorkerBindingForNewSession(legacy)).toBeUndefined();
     expect(() => assertRequiredWorkerSelection(legacy, { profileId: "primary" })).not.toThrow();
-    expect(() => assertRequiredWorkerDispatch(legacy, { profileId: "primary", executionMode: "worker-turn" })).not.toThrow();
+    expect(() => assertRequiredWorkerDispatch(legacy, { profileId: "primary", executionMode: "remote-exec" })).not.toThrow();
     expect(requiredWorkerHelperError(legacy, true)).toBeUndefined();
     expect(() => assertRequiredWorkerMove(legacy, { kind: "gateway" })).toThrow();
   });

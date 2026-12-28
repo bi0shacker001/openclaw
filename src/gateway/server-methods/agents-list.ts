@@ -120,9 +120,9 @@ export const agentListHandlers: GatewayRequestHandlers = {
                         executionModes:
                           context.workerEnvironmentService?.supportsExecutionMode(
                             binding.profileId,
-                            "worker-turn",
+                            "remote-exec",
                           ) === true
-                            ? ["worker-turn" as const]
+                            ? ["remote-exec" as const]
                             : [],
                       },
                     ],
