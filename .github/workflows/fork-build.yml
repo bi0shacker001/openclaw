@@ -56,10 +56,11 @@ jobs:
         env:
           OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: '8192'
       - run: node scripts/package-openclaw-for-docker.mjs --skip-build --allow-unreleased-changelog --output-dir ../release --output-name openclaw.tgz
+      - run: mv ../release/openclaw.tgz openclaw.tgz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: openclaw-${{ matrix.sha }}
-          path: ../release/openclaw.tgz
+          path: openclaw.tgz
           if-no-files-found: error
           retention-days: 7
 
