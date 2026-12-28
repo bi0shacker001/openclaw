@@ -168,3 +168,21 @@ it.each([
     }
   },
 );
+
+it("blocks recovery if persona mapping becomes required during device resolution", async () => {
+  const dispatch = vi.fn();
+  const redispatch = createWorkerPlacementRedispatch({
+    placements: reader({ ...environmentBase, nodeDeviceId: "paired-node" }),
+    dispatch,
+    resolveDevicePlacementRequirement: async () => {
+      runtimeConfig.setRuntimeConfigSnapshot({
+        cloudWorkers: {
+          requiredAgentDevices: { main: { profileId: "first", deviceId: "a".repeat(64) } },
+        },
+      });
+      return { requiredNodeCommands: [], consumesWorkerSlot: true };
+    },
+  });
+  await expect(redispatch(placement, dispatchOptions)).rejects.toThrow("required persona mode");
+  expect(dispatch).not.toHaveBeenCalled();
+});
