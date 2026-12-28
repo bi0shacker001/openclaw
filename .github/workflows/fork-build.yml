@@ -58,3 +58,32 @@ jobs:
           path: ../release/openclaw.tgz
           if-no-files-found: error
           retention-days: 7
+
+  publish:
+    needs: package
+    if: github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/omw/develop'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: fork-release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: openclaw-${{ github.sha }}
+      - name: Publish the successful branch tip
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          tag="build-$GITHUB_SHA"
+          tar -xOzf openclaw.tgz package/dist/build-info.json |
+            jq -e --arg sha "$GITHUB_SHA" '.commit == $sha'
+          sha256sum openclaw.tgz > SHA256SUMS
+          tip=$(gh api "repos/$GH_REPO/git/ref/heads/omw/develop" --jq .object.sha)
+          if [[ "$tip" != "$GITHUB_SHA" ]]; then echo "Superseded by $tip"; exit 0; fi
+          if gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx false; then exit 0; fi
+          gh release create "$tag" --target "$GITHUB_SHA" --latest \
+            --title "OpenClaw fork ${GITHUB_SHA:0:12}" \
+            --notes "Built by $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" \
+            openclaw.tgz SHA256SUMS

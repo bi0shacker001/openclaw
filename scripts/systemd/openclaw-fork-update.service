@@ -1,0 +1,7 @@
+[Unit]
+Description=Update OpenClaw from the latest successful fork build
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/lib/openclaw/fork-update.py
+TimeoutStartSec=infinity
