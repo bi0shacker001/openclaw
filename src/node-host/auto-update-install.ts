@@ -8,6 +8,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { withUpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { downloadForkPackage, isForkVersion, usesForkFeed } from "../infra/fork-release.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
 import {
   normalizeNpmViewMetadata,
@@ -58,21 +59,42 @@ export type PreparedNodeRuntimeUpdate = {
   warnings?: string[];
 };
 
-export async function prepareNodeRuntimeUpdate(params: {
+type NodeUpdateParams = {
   targetVersion: string;
   stateDir: string;
   signal?: AbortSignal;
-}): Promise<PreparedNodeRuntimeUpdate> {
+};
+export async function prepareNodeRuntimeUpdate(
+  params: NodeUpdateParams,
+): Promise<PreparedNodeRuntimeUpdate> {
+  if (usesForkFeed() && isForkVersion(params.targetVersion)) {
+    return withInstallWorkspace("openclaw-node-fork-", async (cwd) => {
+      const fork = await downloadForkPackage(
+        cwd,
+        params.targetVersion,
+        AUTO_UPDATE_STEP_TIMEOUT_MS,
+        params.signal,
+      );
+      return prepareRuntime(params, fork);
+    });
+  }
+  return prepareRuntime(params);
+}
+
+async function prepareRuntime(
+  params: NodeUpdateParams,
+  fork?: Awaited<ReturnType<typeof downloadForkPackage>>,
+): Promise<PreparedNodeRuntimeUpdate> {
   const version = params.targetVersion.trim();
   if (!isExactRegistryVersion(version)) {
     throw new Error("Node auto-update requires an exact published OpenClaw version.");
   }
   params.signal?.throwIfAborted();
-  const spec = `openclaw@${version}`;
+  const spec = fork?.spec ?? `openclaw@${version}`;
   const manager = process.versions.bun && process.platform !== "win32" ? "bun" : "npm";
   const registryTarget = resolveUpdateRegistryTarget();
   const registryManifest =
-    manager === "bun"
+    !fork && manager === "bun"
       ? await (async () => {
           try {
             const json = await fetchRegistryPackageDocument({
@@ -99,7 +121,14 @@ export async function prepareNodeRuntimeUpdate(params: {
           }
         })()
       : undefined;
-  let metadata: NpmSpecResolution | undefined = registryManifest;
+  let metadata: NpmSpecResolution | undefined = fork
+    ? {
+        name: fork.manifest.name,
+        version: fork.manifest.version,
+        integrity: fork.integrity,
+        packageOpenClaw: fork.manifest.openclaw,
+      }
+    : registryManifest;
   if (!metadata) {
     const resolved = await resolveNpmSpecMetadata({ spec, signal: params.signal });
     if (!resolved.ok) {
@@ -169,7 +198,9 @@ export async function prepareNodeRuntimeUpdate(params: {
       return await withInstallWorkspace("openclaw-node-update-", async (workspace) => {
         assertCurrent();
         let archivePath: string;
-        if (registryManifest) {
+        if (fork) {
+          archivePath = fork.archivePath;
+        } else if (registryManifest) {
           const { signal, cleanup, refresh } = buildTimeoutAbortSignal({
             timeoutMs: Math.max(1, UPDATE_NETWORK_TIMEOUT_MS),
             signal: params.signal,

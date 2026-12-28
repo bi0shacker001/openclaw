@@ -18,6 +18,7 @@ import {
 import { canWriteUpdatePackage } from "../update/package-write-access.js";
 import { VERSION } from "../version.js";
 import { isTruthyEnvValue } from "./env.js";
+import { usesForkFeed } from "./fork-release.js";
 import type { GatewayActiveWorkInspectors } from "./gateway-active-work.js";
 import {
   EXTERNAL_SUPERVISOR_UPDATE_REQUIRED_REASON,
@@ -630,7 +631,7 @@ async function runGatewayUpdateCheckOwned(
 
   const channel = configuredChannel;
   const resolved: Awaited<ReturnType<typeof resolveNpmChannelTag>> =
-    shouldRunAutoUpdate || channel !== "stable"
+    shouldRunAutoUpdate || usesForkFeed() || channel !== "stable"
       ? await resolveNpmChannelTag({ channel, signal: params.signal })
       : {
           tag: "latest",

@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { validRange } from "semver";
 import { readArchiveEntry } from "../infra/archive.js";
+import { downloadForkPackage, isForkVersion, usesForkFeed } from "../infra/fork-release.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
@@ -164,6 +165,31 @@ export async function resolveTarget(params: {
     }
     const requestedTag = params.tag ?? "latest";
     let spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requestedTag });
+    if (
+      params.channel === "stable" &&
+      usesForkFeed() &&
+      spec === `openclaw@${requestedTag}` &&
+      (!params.tag || isForkVersion(requestedTag))
+    ) {
+      const resolve = async (cwd: string): Promise<UpdateTarget> => {
+        const {
+          manifest,
+          archivePath,
+          spec: url,
+        } = await downloadForkPackage(cwd, params.tag, timeoutMs);
+        return {
+          kind: "package",
+          spec: url,
+          version: manifest.version,
+          engines: manifest.engines ?? {},
+          schemaVersions: parsePackageOpenClawSchemaVersions(manifest),
+          ...(params.staging ? { archivePath } : {}),
+        };
+      };
+      return params.staging
+        ? resolve(params.staging)
+        : withInstallWorkspace("fork-update-", resolve);
+    }
     if (!canResolveRegistryVersionForPackageTarget(spec) || spec !== `openclaw@${requestedTag}`) {
       if (spec.startsWith("file:")) {
         spec = `file:${path.resolve(spec.slice(5))}`;

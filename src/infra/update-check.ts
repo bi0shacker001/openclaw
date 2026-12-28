@@ -7,6 +7,7 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { detectPackageManager } from "./detect-package-manager.js";
 import { isMissingPathError } from "./errno.js";
+import { forkRelease, usesForkFeed } from "./fork-release.js";
 import { createGitCommandError, executeGitCommand } from "./git-exec.js";
 import { withGitFetchQuarantine } from "./git-object-store-transport.js";
 import { readInstallOwner, type InstallOwner } from "./install-owner.js";
@@ -632,6 +633,10 @@ export async function resolveNpmChannelTag(
 ): Promise<NpmTagStatus & { reason?: ExtendedStableFailureReason }> {
   const { channel, ...options } = params;
   const channelTag = channelToNpmTag(channel);
+  if (channel === "stable" && usesForkFeed()) {
+    const release = await forkRelease(undefined, params.signal);
+    return { tag: channelTag, version: release.version };
+  }
   if (channel === "extended-stable") {
     const resolved = await resolveExtendedStablePackage({
       installKind: "package",
