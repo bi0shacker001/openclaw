@@ -38,7 +38,7 @@ export function parseOpenClawReleaseVersion(value: string): SemVer | null {
   const isCorrection = isOpenClawCorrectionSemver(parsed) && typeof label === "number" && label > 0;
   const isPrerelease =
     parsed.prerelease.length === 2 &&
-    (label === "alpha" || label === "beta") &&
+    (label === "alpha" || label === "beta" || label === "omw") &&
     typeof sequence === "number" &&
     sequence > 0;
   if (!isStable && !isCorrection && !isPrerelease) {
