@@ -14,6 +14,9 @@ export async function moveSessionFromMenu(params: {
   publishError?: (error: unknown) => void;
 }): Promise<void> {
   const { context, row } = params;
+  if (context.agents.state.agentsList?.sessionPlacement?.requiredAgentProfiles !== undefined) {
+    return;
+  }
   const sessions = context.sessions;
   const client = context.gateway.snapshot.client;
   const revision = context.gateway.connectionRevision;

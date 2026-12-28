@@ -10,6 +10,7 @@ import {
 import { createCausedAbortError } from "../../agents/run-termination.js";
 import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation.js";
 import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
+import { hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
@@ -316,9 +317,7 @@ export function prepareSessionWorkspace(params: {
             );
           }
         : undefined,
-    onPromptReady: session.cfg.cloudWorkers?.requiredProfile
-      ? undefined
-      : () => promptReady.resolve(),
+    onPromptReady: hasRequiredWorkerPolicy(session.cfg) ? undefined : () => promptReady.resolve(),
   });
   const ready = preparation
     .then(async () => {

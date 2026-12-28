@@ -9,6 +9,10 @@ import {
   resolveSessionSubmittedModelRef,
 } from "../../agents/session-model-ref.js";
 import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import {
+  captureRequiredWorkerSelectionAdmission,
+  type RequiredWorkerSelectionAdmission,
+} from "../../config/required-worker-selection-admission.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { isInternalSessionEffectsKey } from "../../config/sessions/internal-session-key.js";
 import { isSessionPermissionSelectionTarget } from "../../config/sessions/permission-selection.js";
@@ -368,6 +372,51 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         continue;
                       }
                       const candidateKeys = currentTarget.storeKeys;
+                      let requiredWorkerSelection: RequiredWorkerSelectionAdmission | undefined;
+                      if (cfg.cloudWorkers?.requiredAgentDevices !== undefined) {
+                        if (
+                          target.fullPatch.model !== undefined ||
+                          target.fullPatch.agentRuntime !== undefined ||
+                          target.fullPatch.nativeRuntimeConsent !== undefined
+                        ) {
+                          projectedOutcomes.push(
+                            invalidSessionRequest(
+                              "Existing-session model or runtime changes are held in interactive-only persona mode; select the model when creating a new session.",
+                            ),
+                          );
+                          continue;
+                        }
+                        const readSource = target.initialTarget.readSource;
+                        if (
+                          !storage ||
+                          !existingEntry ||
+                          !readSource ||
+                          readSource.agentId !== currentTarget.agentId ||
+                          readSource.path !== target.storePath ||
+                          primaryKey !== target.canonicalKey ||
+                          target.targetAgentId !== currentTarget.agentId
+                        ) {
+                          projectedOutcomes.push(
+                            invalidSessionRequest(
+                              "Required persona patch has no retained canonical session row.",
+                            ),
+                          );
+                          continue;
+                        }
+                        requiredWorkerSelection = captureRequiredWorkerSelectionAdmission({
+                          cfg,
+                          getConfig: getCurrentConfig,
+                          source: {
+                            kind: "existing",
+                            owner: {
+                              agentId: currentTarget.agentId,
+                              sessionKey: primaryKey,
+                              storageOwnerAgentId: readSource.agentId,
+                            },
+                          },
+                          assertSource: () => storage.assertCurrent(),
+                        });
+                      }
                       const projectionError =
                         sessionPatchExpectations.resolveSessionPatchTargetError(
                           existingEntry,
@@ -433,6 +482,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         catalog: catalogPreparation,
                         projection: {
                           cfg,
+                          requiredWorkerSelection,
                           creation,
                           existingEntry,
                           isLabelInUse: (label) => {
@@ -485,6 +535,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                       const runtimeSelection =
                         await modelSelection.prepareSessionPatchRuntimeSelection({
                           cfg,
+                          requiredWorkerSelection,
                           agentId: target.targetAgentId,
                           patch: target.fullPatch,
                           entry: projected.entry,

@@ -15,6 +15,7 @@ import type {
 import { COMPUTER_USE_V2_ACTION_NAMES } from "../../plugins/computer-use-contract.js";
 import { sleep } from "../../utils/sleep.js";
 import type { PreparedPairedComputerUse } from "../computer-use-node-capabilities.js";
+import { assertMappedPersonaMachineToolAllowed } from "../gateway-tool-policy.js";
 import {
   DEFAULT_IMAGE_MAX_DIMENSION_PX,
   resolveImageSanitizationLimits,
@@ -448,6 +449,7 @@ export function createComputerTool(options?: {
     parameters: parameterSchema,
     prepareArguments: prepareComputerArguments,
     execute: (toolCallId, args, signal) => {
+      assertMappedPersonaMachineToolAllowed("computer");
       watchRunEnd?.();
       return serialize(async () => {
         signal?.throwIfAborted();

@@ -100,6 +100,7 @@ function resolvePlacementComposerState(params: {
 export function resolvePlacementComposer(params: {
   gatewaySnapshot: ApplicationGatewaySnapshot;
   requiredProfile?: string;
+  mappedPlacement?: boolean;
   movingKey: string | null;
   reclaimingKey: string | null;
   restartingKey: string | null;
@@ -136,6 +137,7 @@ export function resolvePlacementComposer(params: {
       ? state.message
       : null;
   const canRecoverOnSend =
+    !params.mappedPlacement &&
     !params.startupPending &&
     state.kind === "failed" &&
     placement?.state === "failed" &&
@@ -259,6 +261,7 @@ export function resolveChatPaneWorkerPresentation(
 export function resolveChatPanePlacement(params: {
   gatewaySnapshot: ApplicationGatewaySnapshot;
   requiredProfile?: string;
+  mappedPlacement?: boolean;
   movingKey: string | null;
   reclaimingKey: string | null;
   restartingKey?: string | null;
@@ -312,8 +315,14 @@ export function resolveChatPanePlacement(params: {
   return {
     moving,
     restarting,
-    moveDisabledReason,
-    reclaimDisabledReason,
-    recoveryDisabledReason,
+    moveDisabledReason: params.mappedPlacement
+      ? t("sessionsView.actionUnavailable")
+      : moveDisabledReason,
+    reclaimDisabledReason: params.mappedPlacement
+      ? t("sessionsView.actionUnavailable")
+      : reclaimDisabledReason,
+    recoveryDisabledReason: params.mappedPlacement
+      ? t("sessionsView.actionUnavailable")
+      : recoveryDisabledReason,
   };
 }

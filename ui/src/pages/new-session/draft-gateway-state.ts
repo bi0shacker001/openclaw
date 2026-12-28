@@ -9,6 +9,7 @@ import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { requiredProfileForAgent } from "../../lib/sessions/session-placement-policy.ts";
 import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
 import * as catalog from "./catalog-target.ts";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
@@ -38,7 +39,7 @@ const CATALOG_RETRY_DELAYS_MS = [0, 1_000, 3_000] as const;
 
 export class DraftGatewayState {
   static requiredPlacement(gateway: DraftGatewayState, data: NewSessionRouteData | undefined) {
-    return Boolean(gateway.requiredProfile) && !catalog.isTarget(data);
+    return (gateway.mappedPlacement || Boolean(gateway.requiredProfile)) && !catalog.isTarget(data);
   }
 
   #cloudProfilesValue: DraftCloudProfile[] = [];
@@ -53,7 +54,10 @@ export class DraftGatewayState {
         runtimeId,
         agentId: this.read().agentId,
         isAdmin,
-        skip: Boolean(policy?.requiredProfile) || !canWrite,
+        skip:
+          Boolean(policy?.requiredProfile) ||
+          policy?.requiredAgentProfiles !== undefined ||
+          !canWrite,
       };
     },
     () => this.callbacks.changed(),
@@ -161,6 +165,7 @@ export class DraftGatewayState {
       this.#gatewayRecoveryScopeValue,
       this.read().runtimeId,
       this.#placementPolicy(),
+      this.#selectedRequiredProfile(),
     ] as const;
   }
 
@@ -184,7 +189,16 @@ export class DraftGatewayState {
 
   #readCloudProfiles(args = this.#cloudProfileInput()): Promise<void> {
     this.#cloudProfileArgs = args;
-    const [client, _connectionEpoch, canWrite, isAdmin, _recoveryScope, _runtimeId, policy] = args;
+    const [
+      client,
+      _connectionEpoch,
+      canWrite,
+      isAdmin,
+      _recoveryScope,
+      _runtimeId,
+      policy,
+      required,
+    ] = args;
     const request = {};
     this.#cloudProfileRequest = request;
     this.#cloudProfileStatus = client && policy ? "pending" : "initial";
@@ -192,9 +206,8 @@ export class DraftGatewayState {
       this.callbacks.changed();
       return Promise.resolve();
     }
-    const required = policy.requiredProfile;
     const result =
-      required || !canWrite
+      required || policy.requiredAgentProfiles !== undefined || !canWrite
         ? Promise.resolve({
             profiles: required?.providerId
               ? [{ ...required, providerId: required.providerId }]
@@ -293,13 +306,40 @@ export class DraftGatewayState {
     return this.callbacks.readAgents()?.state.agentsList?.sessionPlacement;
   }
 
+  #selectedRequiredProfile() {
+    const roster = this.callbacks.readAgents()?.state.agentsList;
+    return requiredProfileForAgent(
+      roster?.sessionPlacement,
+      this.callbacks.readAgentId?.() || roster?.defaultId,
+    );
+  }
+
+  get mappedPlacement(): boolean {
+    return this.#placementPolicy()?.requiredAgentProfiles !== undefined;
+  }
+
+  get requiredPersistentWorkspace(): boolean {
+    return this.#selectedRequiredProfile()?.persistentWorkspace === true;
+  }
+
   get requiredProfile(): string | undefined {
-    return this.#placementPolicy()?.requiredProfile?.id;
+    return this.#selectedRequiredProfile()?.id;
   }
 
   get placementPolicyReady(): boolean {
     const policy = this.#placementPolicy();
-    return policy !== undefined && (!policy.requiredProfile || this.#cloudProfilesReadyValue);
+    const required = this.#selectedRequiredProfile();
+    if (!policy) {
+      return false;
+    }
+    if (!this.mappedPlacement) {
+      return !required || this.#cloudProfilesReadyValue;
+    }
+    return (
+      required !== undefined &&
+      this.#cloudProfilesReadyValue &&
+      this.#cloudProfilesValue.some((profile) => profile.id === required.id)
+    );
   }
 
   get environments(): readonly DraftEnvironment[] | null {

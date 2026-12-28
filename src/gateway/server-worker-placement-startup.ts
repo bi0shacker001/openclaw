@@ -3,6 +3,7 @@ import { resolveConfiguredGitHubToolIdentity } from "../agents/github-tool-ident
 import type { SessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import { installSessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { hasRequiredWorkerPolicy } from "../config/required-worker-profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -65,6 +66,7 @@ import type { WorkerSessionPlacementStore } from "./worker-environments/placemen
 import { findPendingWorkerWorkspaceResult } from "./worker-environments/placement-workspace-result.js";
 import { refreshRepositoryRefs } from "./worker-environments/repository-ref-refresh.js";
 import { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
+import { captureRequiredDeviceTransportProof } from "./worker-environments/required-device-transport.js";
 import type { WorkerEnvironmentService } from "./worker-environments/service.js";
 import { createWorkerPlacementRedispatch } from "./worker-environments/worker-placement-redispatch.js";
 import type { WorkerTurnPartialIdentity } from "./worker-environments/worker-turn-failure.js";
@@ -315,7 +317,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
   const withRequiredSession: SessionPlacementAdmissionProvider["withRequiredSession"] = async (
     ...args
   ) => {
-    if (!getRuntimeConfig().cloudWorkers?.requiredProfile) {
+    if (!hasRequiredWorkerPolicy(getRuntimeConfig())) {
       return await args[1](() => {});
     }
     const { createRequiredWorkerSessionPreparation } = await loadRequiredWorkerPreparation();
@@ -364,6 +366,18 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
   });
   const admissionProvider = createWorkerSessionTurnPlacementProvider({
     withRequiredSession,
+    captureRequiredDeviceTransport: async (requiredDeviceId) => {
+      const transport = nodeWorkerSupervisorTransport;
+      if (!transport) {
+        throw new Error("Required persona signed node transport is unavailable");
+      }
+      return await captureRequiredDeviceTransportProof({
+        requiredDeviceId,
+        getCurrentNode: (deviceId) => transport.getCurrentNode(deviceId),
+        isCurrent: (proof) =>
+          nodeWorkerSupervisorTransport === transport && transport.isCurrent(proof),
+      });
+    },
     environments: params.environments,
     placements: params.placements,
     resolveWorkspace,

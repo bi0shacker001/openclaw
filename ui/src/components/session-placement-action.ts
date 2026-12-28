@@ -38,6 +38,9 @@ export function sessionMenuPlacementAction(
   row: GatewaySessionRow | undefined,
   roster: AgentsListResult | null | undefined,
 ) {
+  if (roster?.sessionPlacement?.requiredAgentProfiles !== undefined) {
+    return undefined;
+  }
   const action = sessionPlacementAction(row);
   return action === "dispatch" && !roster?.sessionPlacement?.hasDispatchableCloudProfile
     ? undefined

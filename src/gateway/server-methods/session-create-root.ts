@@ -184,6 +184,23 @@ export function sessionWorkspaceReuseError(
   existingTargetEntry: InternalSessionEntry | undefined,
 ): ErrorShape | undefined {
   const { deviceFolder, repository } = params;
+  if (
+    deviceFolder &&
+    existingTargetEntry &&
+    !existingTargetEntry.deviceFolder &&
+    (existingTargetEntry.worktree ||
+      existingTargetEntry.repositoryWorkspaceId ||
+      existingTargetEntry.pendingWorktree ||
+      existingTargetEntry.pendingProjectGitUrl ||
+      existingTargetEntry.projectId ||
+      existingTargetEntry.sessionRoot ||
+      existingTargetEntry.spawnedCwd)
+  ) {
+    return errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      "Session workspace source cannot be replaced with a different existing device folder; create a new session.",
+    );
+  }
   if (existingTargetEntry?.deviceFolder && !deviceFolder) {
     return errorShape(
       ErrorCodes.INVALID_REQUEST,
