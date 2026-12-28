@@ -12,7 +12,6 @@ import {
   installSessionPlacementAdmissionProvider,
   prepareSessionPlacementSandbox,
   resolveSessionPlacementRuntimeOverride,
-  withRequiredSessionPlacement,
 } from "../../agents/session-placement-admission.js";
 import { resolveSessionPlacementForcedTerminalSettlement } from "../../agents/session-placement-forced-terminal-settlement.js";
 import { bindReplyAdmissionRelease } from "../../auto-reply/reply/reply-turn-admission-lifecycle.js";
@@ -610,78 +609,6 @@ describe("worker turn launcher local placement", () => {
 
     expect(runLocal).not.toHaveBeenCalled();
     expect(fx.placements.get(fx.SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
-  });
-
-  it("requires the exact admitted persona and signed connection for the native remote-exec sandbox", async () => {
-    await fx.seedActivePlacement();
-    const device = "b".repeat(64);
-    const profile = "main-required";
-    const configured = {
-      session: { store: fx.sessionTarget.storePath },
-      cloudWorkers: {
-        profiles: {
-          [profile]: {
-            provider: "device",
-            install: "bundle" as const,
-            settings: { device, inference: "gateway" },
-          },
-        },
-        requiredAgentDevices: { main: { profileId: profile, deviceId: device } },
-      },
-    };
-    setRuntimeConfigSnapshot(configured);
-    const environment = {
-      ...fx.attachedEnvironment(),
-      providerId: "device",
-      profileId: profile,
-      nodeDeviceId: device,
-      sshEndpoint: null,
-      sharedHost: true,
-      profileSnapshot: {
-        ...fx.attachedEnvironment().profileSnapshot,
-        settings: { device, inference: "gateway" },
-      },
-    };
-    let connected = true;
-    const captureRequiredDeviceTransport = vi.fn(async (requested: string) => {
-      expect(requested).toBe(device);
-      return () => {
-        if (!connected) {
-          throw new Error("signed connection revoked");
-        }
-      };
-    });
-    const withRequiredSession: NonNullable<
-      Parameters<typeof fx.createWorkerSessionTurnPlacementProvider>[0]["withRequiredSession"]
-    > = async (_identity, task, authorize) => task(() => authorize?.());
-    const provider = createLauncher({
-      environments: { ...fx.unusedEnvironments(), get: () => environment },
-      captureRequiredDeviceTransport,
-      withRequiredSession,
-    });
-    using cleanup = new DisposableStack();
-    cleanup.defer(installSessionPlacementAdmissionProvider(provider));
-    await expect(provider.prepareSandbox(sandboxInput())).rejects.toThrow();
-    expect(captureRequiredDeviceTransport).not.toHaveBeenCalled();
-    await withRequiredSessionPlacement(sandboxInput(), { config: configured }, async () => {
-      environment.nodeDeviceId = "a".repeat(64);
-      await expect(provider.prepareSandbox(sandboxInput())).rejects.toThrow(
-        "sandbox identity changed",
-      );
-      environment.nodeDeviceId = device;
-      using prepared = await provider.prepareSandbox(sandboxInput());
-      expect(prepared.sandbox).toMatchObject({
-        backendId: "node",
-        placementNodeId: device,
-        placementExecutionMode: "remote-exec",
-      });
-      prepared.assertCurrent();
-      connected = false;
-      expect(prepared.assertCurrent).toThrow("signed connection revoked");
-      connected = true;
-      environment.nodeDeviceId = "a".repeat(64);
-      expect(prepared.assertCurrent).toThrow("sandbox identity changed");
-    });
   });
 
   it.each(["current", "placement-replaced", "node-replaced"] as const)(

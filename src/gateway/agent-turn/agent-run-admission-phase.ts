@@ -146,6 +146,10 @@ export async function prepareAgentRunDispatch(
   params: PrepareAgentRunDispatchParams,
 ): Promise<PreparedAgentRunDispatch | undefined> {
   const assertRequesterCurrent = captureAgentTurnRequesterAuthority(params);
+  const parentHandoff =
+    params.inputProvenance?.kind === "inter_session" &&
+    (params.inputProvenance.sourceTool === "subagent_announce" ||
+      params.inputProvenance.sourceTool === "subagent_settle");
   const privateConversationWork =
     params.privateCompletion || isSubagentCoordinationInputProvenance(params.inputProvenance);
   const controlUiVisible = !params.suppressVisibleSessionEffects && !privateConversationWork;
@@ -332,20 +336,13 @@ export async function prepareAgentRunDispatch(
       if (replyOwnedByPeerSession) {
         const { agentId, sessionKey } = delivery.source;
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
-        const profileId = params.client?.internal?.agentToolCaller?.workerMessageOwner;
-        if (profileId && !delivery.sandboxed) {
-          activeRunAbort.entry.adapter.workerAssignment = {
-            profileId,
-            source: delivery.source,
-            target: delivery.target,
-          };
-        }
       }
       claimAgentRunContext(params.runId, {
         ...(params.suppressVisibleSessionEffects ? {} : { sessionKey: params.resolvedSessionKey }),
         agentId: getRpcSourceIdentity(activeRunAbort.entry).agentId,
         isControlUiVisible: controlUiVisible,
         ...(params.privateCompletion ? { sessionEventDelivery: false } : {}),
+        privateParentCompletion: params.privateCompletion && parentHandoff ? true : undefined,
         ...(privateConversationWork
           ? { projectSessionMessages: false, projectSessionActive: false }
           : {}),
@@ -468,9 +465,7 @@ export async function prepareAgentRunDispatch(
       params.client?.internal?.syntheticClient === true &&
       !modelSelection.configuredAcpTarget &&
       params.subagentCompletions?.length &&
-      params.inputProvenance?.kind === "inter_session" &&
-      (params.inputProvenance.sourceTool === "subagent_announce" ||
-        params.inputProvenance.sourceTool === "subagent_settle")
+      parentHandoff
         ? 3
         : 1;
     for (let attempt = 1; ; attempt += 1) {

@@ -1,6 +1,5 @@
 import { isAcpRuntimeSpawnAvailable } from "../../../acp/runtime/availability.js";
 import { isExecutionIdentityCollectionEnabled } from "../../../audit/audit-config.js";
-import { getRuntimeConfig } from "../../../config/config.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import {
   readExecRequestOwners,
@@ -72,13 +71,6 @@ export async function spawnSubagentDirect(
   input: SpawnSubagentParams,
   context: SpawnSubagentContext,
 ): Promise<SpawnSubagentResult> {
-  if (getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined) {
-    return {
-      status: "error",
-      error:
-        "Child-agent spawning is unavailable until exact persona device inheritance and child admission are qualified.",
-    };
-  }
   const { params, ctx, profileReceipt, systemPrompt } = applySubagentProfile(input, context);
   let assertDelegationCurrent: (() => void) | undefined;
   const assertActive = composeSessionSourceAssertion([ctx.assertActive], (assertSource) => {
@@ -260,6 +252,7 @@ export async function spawnSubagentDirect(
         inheritedToolAllowlist: ctx.inheritedToolAllowlist,
         inheritedToolDenylist: delegation.inheritedToolDenylist,
         inheritedToolPolicySource: ctx.inheritedToolPolicySource,
+        inheritedToolPolicyScope: ctx.readInheritedToolPolicyScope?.(),
         delegatedToolPolicy,
         modelPatch: plan.initialSessionPatch,
         swarmGroupId,
@@ -281,6 +274,7 @@ export async function spawnSubagentDirect(
         targetAgentId,
         requesterInternalKey,
         childSessionKey,
+        signal: ctx.signal,
       }),
     );
     if (preparedSpawnContext.status === "error") {

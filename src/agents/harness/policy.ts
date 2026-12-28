@@ -1,4 +1,3 @@
-import { hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderRouteOverridePresence } from "../../plugin-sdk/provider-model-types.js";
 import {
@@ -31,7 +30,7 @@ export function resolveAgentHarnessPolicy(
   } & AgentRuntimePolicyScope,
   configured = resolveModelRuntimePolicy(params),
 ): AgentHarnessPolicy {
-  if (params.config && hasRequiredWorkerPolicy(params.config)) {
+  if (params.config?.cloudWorkers?.requiredProfile) {
     return { runtime: "openclaw", runtimeSource: "implicit" };
   }
   const configuredRuntime = normalizeOptionalAgentRuntimeId(configured.policy?.id);

@@ -1,10 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { getRuntimeConfig } from "../config/config.js";
-import type { TrustedSessionOwner } from "../config/required-agent-device-placement.js";
-import {
-  assertRequiredWorkerLocalExecution,
-  hasRequiredWorkerPolicy,
-} from "../config/required-worker-profile.js";
+import { assertRequiredWorkerLocalExecution } from "../config/required-worker-profile.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
 import {
@@ -132,46 +128,8 @@ const requiredPlacementScope = resolveGlobalSingleton(
       identity: Omit<LocalTurnPlacementClaim, "runId">;
       provider: SessionPlacementAdmissionProvider;
       assertPlacementCurrent: SessionSourceAssertion;
-      active: boolean;
     }>(),
 );
-
-/** Capture only the exact currently storage-authorized placement for this operation. */
-export function captureRequiredWorkerSessionOwner(
-  identity: Omit<LocalTurnPlacementClaim, "runId">,
-): () => TrustedSessionOwner | undefined {
-  const scope = requiredPlacementScope.getStore();
-  if (
-    !scope?.active ||
-    scope.identity.sessionId !== identity.sessionId ||
-    scope.identity.sessionKey !== identity.sessionKey ||
-    scope.identity.agentId !== identity.agentId ||
-    state.provider !== scope.provider ||
-    !scope.identity.agentId ||
-    !scope.identity.sessionKey
-  ) {
-    return () => undefined;
-  }
-  const owner = {
-    agentId: scope.identity.agentId,
-    sessionKey: scope.identity.sessionKey,
-    storageOwnerAgentId: scope.identity.agentId,
-  };
-  return () => {
-    if (!scope.active || state.provider !== scope.provider) {
-      throw createAbortError("Required persona session owner was released");
-    }
-    scope.assertPlacementCurrent();
-    return { ...owner };
-  };
-}
-
-/** Available only inside the current storage-authorized required session scope. */
-export function currentRequiredWorkerSessionOwner(
-  identity: Omit<LocalTurnPlacementClaim, "runId">,
-): TrustedSessionOwner | undefined {
-  return captureRequiredWorkerSessionOwner(identity)();
-}
 
 export function withoutRequiredSessionPlacement<T>(task: () => T): T {
   return requiredPlacementScope.exit(task);
@@ -210,8 +168,7 @@ export async function withRequiredSessionPlacement<T>(
 ): Promise<T> {
   const inherited = requiredPlacementScopeFor(identity.sessionId);
   if (
-    inherited?.active &&
-    inherited.identity.sessionId === identity.sessionId &&
+    inherited &&
     inherited.identity.agentId === identity.agentId &&
     inherited.identity.sessionKey === identity.sessionKey
   ) {
@@ -224,7 +181,8 @@ export async function withRequiredSessionPlacement<T>(
     return await task();
   }
   const required =
-    hasRequiredWorkerPolicy(getRuntimeConfig()) || hasRequiredWorkerPolicy(options.config ?? {});
+    getRuntimeConfig().cloudWorkers?.requiredProfile ??
+    options.config?.cloudWorkers?.requiredProfile;
   if (!required) {
     return await task();
   }
@@ -247,12 +205,10 @@ export async function withRequiredSessionPlacement<T>(
     async (assertPlacementCurrent) => {
       assertCurrent();
       assertPlacementCurrent();
-      const scope = { identity: { ...identity }, provider, assertPlacementCurrent, active: true };
-      try {
-        return await requiredPlacementScope.run(scope, task);
-      } finally {
-        scope.active = false;
-      }
+      return await requiredPlacementScope.run(
+        { identity: { ...identity }, provider, assertPlacementCurrent },
+        task,
+      );
     },
     assertCurrent,
     options.signal,

@@ -51,6 +51,7 @@ import { setSessionToolResultSpill } from "../../sessions/session-tool-result-pr
 import type { SpillOwner } from "../../sessions/tools/private-temp-file.js";
 import { invalidateComputerFrameIfMissing } from "../../tools/computer-tool-shared.js";
 import { resolveAttemptWorkspaceSandbox } from "../../workspace-sandbox.js";
+import { appendRecreatedNotice } from "../../worktrees/recreated-notice.js";
 import { isCacheTtlEligibleProvider, readLastCacheTtlTimestamp } from "../cache-ttl.js";
 import { log } from "../logger.js";
 import { declarePromptHistoryRewrite } from "../prompt-cache-observability.js";
@@ -124,7 +125,19 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptInte
   };
 
   phases.mark("attempt.setup.workspace");
-  const workspace = await resolveAttemptWorkspaceSandbox(params).catch(async (error: unknown) => {
+  const submitted =
+    params.trigger === "user"
+      ? await params.userTurnTranscriptRecorder?.resolveMessage()
+      : undefined;
+  // Attachments are read through the sandbox before the model call, and a failed start keeps them for a retry.
+  const startSandboxInBackground =
+    params.trigger === "user" &&
+    !params.images?.length &&
+    !(submitted && hasPersistedMedia(submitted));
+  const workspace = await resolveAttemptWorkspaceSandbox({
+    ...params,
+    startSandboxInBackground,
+  }).catch(async (error: unknown) => {
     const recorder = params.userTurnTranscriptRecorder;
     if (isSandboxProvisioningError(error) && recorder?.captureModelPromptProjection) {
       const assertCurrent = resolveAdmittedRunActiveAssertion(
@@ -173,6 +186,7 @@ export async function prepareEmbeddedAttemptSetup(params: EmbeddedRunAttemptInte
     }
     throw error;
   });
+  params.runtimeContextFragments = appendRecreatedNotice(params, workspace.workspaceNotice);
   phases.mark("attempt.setup.finalize");
   const { effectiveWorkspace } = workspace;
 
@@ -444,6 +458,7 @@ export function installEmbeddedAttemptContextGuards(input: {
   const previousContextTransform = activeSession.agent.transformContext;
   activeSession.agent.transformContext = async (messages, signal) => {
     const hydrated = await hydratePromptMediaMessages(messages, {
+      signal,
       supportsNativeAudio: input.getSupportsNativeAudio?.(),
       workspaceDir: input.effectiveWorkspace,
       agentWorkspaceDir: attempt.workspaceDir,

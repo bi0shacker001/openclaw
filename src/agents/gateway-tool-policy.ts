@@ -73,41 +73,6 @@ function narrowActions(
   };
 }
 
-// These native gateway-owned machine-control surfaces do not carry the
-// required persona remote-exec sandbox proof in 2026.12.21. ContextForge and
-// other separately scoped MCP grants are not widened or rewritten.
-const unqualifiedPersonaMachineTools = new Set([
-  "nodes",
-  "mobile_ui",
-  "computer",
-  "browser",
-  "terminal",
-  "portal",
-  "gateway",
-]);
-export function isUnqualifiedMappedPersonaMachineTool(
-  toolName: string,
-  config?: OpenClawConfig,
-): boolean {
-  const current = getRuntimeConfigSnapshot();
-  return (
-    (config?.cloudWorkers?.requiredAgentDevices !== undefined ||
-      current?.cloudWorkers?.requiredAgentDevices !== undefined) &&
-    unqualifiedPersonaMachineTools.has(normalizeToolPolicyName(toolName))
-  );
-}
-
-export function assertMappedPersonaMachineToolAllowed(
-  toolName: string,
-  config?: OpenClawConfig,
-): void {
-  if (isUnqualifiedMappedPersonaMachineTool(toolName, config)) {
-    throw gatewayPolicyDenial(
-      `Required persona placement has no qualified device-scoped authority for "${toolName}". Use its admitted exec sandbox or a separately scoped service grant.`,
-    );
-  }
-}
-
 function toolAllowed(policy: GatewayToolPolicyConfig, name: string): boolean {
   return policy.allow.some((entry) => normalizeToolPolicyName(entry) === name);
 }
@@ -118,10 +83,7 @@ export function isGatewayToolAllowedWithoutAction(
 ): boolean {
   const policy = config?.tools?.gatewayPolicy;
   const name = normalizeToolPolicyName(toolName);
-  return (
-    !isUnqualifiedMappedPersonaMachineTool(name, config) &&
-    (!policy || (toolAllowed(policy, name) && policyActions(policy, name) === undefined))
-  );
+  return !policy || (toolAllowed(policy, name) && policyActions(policy, name) === undefined);
 }
 
 function gatewayPolicyDenial(reason: string): ToolAuthorizationError {
@@ -145,7 +107,6 @@ export function assertGatewayToolActionAllowed(
   action: string,
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
 ): void {
-  assertMappedPersonaMachineToolAllowed(toolName, config);
   const policy = config?.tools?.gatewayPolicy;
   if (!policy) {
     return;
@@ -163,10 +124,6 @@ export function createGatewayToolPolicyAssertion(
 ) {
   const policy = config?.tools?.gatewayPolicy;
   return (args: unknown): void => {
-    assertMappedPersonaMachineToolAllowed(tool.name, config);
-    for (const id of toolPolicyNames(tool)) {
-      assertMappedPersonaMachineToolAllowed(id, config);
-    }
     if (!policy || isGatewayToolPolicyControl(tool) || isCodeModeControlTool(tool)) {
       return;
     }
@@ -197,16 +154,11 @@ export function applyGatewayToolPolicy<T extends GatewayToolPolicyTarget>(
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
   bind: (tool: T, schemaChanged: boolean) => T = (tool) => tool,
 ): T[] {
-  const admittedTools = tools.filter(
-    (tool) =>
-      !isUnqualifiedMappedPersonaMachineTool(tool.name, config) &&
-      !toolPolicyNames(tool).some((id) => isUnqualifiedMappedPersonaMachineTool(id, config)),
-  );
   const policy = config?.tools?.gatewayPolicy;
   if (!policy) {
-    return admittedTools;
+    return tools;
   }
-  return admittedTools.flatMap((tool) => {
+  return tools.flatMap((tool) => {
     if (isGatewayToolPolicyControl(tool) || isCodeModeControlTool(tool)) {
       return [bind(tool, false)];
     }

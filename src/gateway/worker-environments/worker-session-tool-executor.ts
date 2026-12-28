@@ -223,15 +223,6 @@ export function createWorkerSessionToolExecutor(
     },
     { assertSource, callGateway, collectExecutionIdentity }: WorkerSessionToolAuthority,
   ) => {
-    if (getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined) {
-      // A device-folder parent must never implicitly share its writable
-      // persistent persona workspace with a newly placed child session.
-      return jsonResult({
-        status: "forbidden",
-        error:
-          "Child spawning is unavailable until independent persona workspace admission is qualified.",
-      });
-    }
     if (params.delegatedToolPolicyActive) {
       return jsonResult({
         status: "forbidden",

@@ -40,12 +40,14 @@ import {
 } from "../agent-tools.ring-zero-context.js";
 import { withAudioUploadPrompt } from "../audio-upload-fallback.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
+import { resolveProviderRefusal } from "../embedded-agent-runner/run/provider-refusal.js";
 import type {
   NativeAwareEmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
 } from "../embedded-agent-runner/run/types.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../operator-access-program.js";
 import { assertParticipationRuntime } from "../participation-ceiling.js";
+import { captureAgentPluginRuntimeRefresh } from "../plugin-runtime-refresh.js";
 import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,
@@ -294,7 +296,11 @@ export async function runAgentHarnessAttempt(
   const requestedAudio = retained?.submitted ? "recording" : promptAudio;
   let inputAudio = false;
   let recordingAccount: string | undefined;
-  if (requestedAudio && selection.ownerPluginId === harness.id) {
+  const readAudio =
+    !selection.builtIn &&
+    harness.id === "codex" &&
+    params.config?.gateway?.controlUi?.experimental?.audioRecordings === true;
+  if ((requestedAudio || readAudio) && selection.ownerPluginId === harness.id) {
     const {
       supportsRecordingRuntime,
       runtimeRejectsRecording,
@@ -398,7 +404,7 @@ export async function runAgentHarnessAttempt(
   assertHarnessModelPolicySupport(harness, params);
   let nativePermissionsConsented = false;
   const runPreparedAttempt = async (
-    prepared: Parameters<typeof runAgentHarnessLifecycleAttempt>[1],
+    admitted: Parameters<typeof runAgentHarnessLifecycleAttempt>[1],
   ) => {
     if (nativeSessionRuntime) {
       await nativeSessionRuntime.assertCurrent();
@@ -408,6 +414,22 @@ export async function runAgentHarnessAttempt(
         model: params.modelId,
       });
     }
+    const work = internalParams.completionCheck?.memoryScribe;
+    const formatReport =
+      work?.formatReport ??
+      (internalParams.toolBindings?.knowledge_scribe === "conversations"
+        ? (text: string) => internalParams.completionCheck?.conversationScribe?.formatReport(text)
+        : undefined);
+    const prepared = formatReport
+      ? {
+          ...admitted,
+          toolBindings: {
+            ...admitted.toolBindings,
+            ...(work && { knowledge_memory_import_progress: work.observe }),
+            knowledge_memory_import_report: formatReport,
+          },
+        }
+      : admitted;
     const operatorAuthority = assertHarnessModelPolicySupport(harness, params);
     const modelExecution =
       selection.builtIn || (nativeOwnsModel && nativeModelPolicySupported)
@@ -454,6 +476,14 @@ export async function runAgentHarnessAttempt(
           }
           if (!selection.builtIn) {
             await scheduledNoticePrompt(internalParams.runId)?.();
+            if (work?.sources) {
+              return createOpenClawAgentHarness().runAttempt({
+                ...internalParams,
+                ...attempt,
+                thinkLevel: attempt.thinkLevel ?? "off",
+                agentHarnessRuntimeOverride: attempt.agentHarnessRuntimeOverride ?? harness.id,
+              });
+            }
           }
           if (isAgentHarnessV3(harness)) {
             return harness.runAttempt(attempt);
@@ -466,6 +496,27 @@ export async function runAgentHarnessAttempt(
       );
       await nativeSessionRuntime?.assertCurrent();
       modelExecution?.assertCurrent();
+      const batch = internalParams.completionCheck?.conversationScribe;
+      if (
+        !selection.builtIn &&
+        batch?.trackingBatch &&
+        result.terminal.kind === "ok" &&
+        !result.yieldDetected &&
+        !captureAgentPluginRuntimeRefresh().continuesAfterAttempt() &&
+        !resolveProviderRefusal(result.currentAttemptAssistant ?? result.lastAssistant) &&
+        batch.checkReply(result.assistantTexts.at(-1) ?? "")
+      ) {
+        return {
+          ...result,
+          terminal: {
+            kind: "failed",
+            source: "prompt",
+            error: new Error(
+              "Scribe status: failed — the harness ended before completing the conversation batch.",
+            ),
+          },
+        } satisfies EmbeddedRunAttemptResult;
+      }
       return result;
     } finally {
       modelExecution?.release();
@@ -559,7 +610,7 @@ export async function runAgentHarnessAttempt(
     harness,
     selection.builtIn,
     selection.ownerPluginId,
-    inputAudio,
+    { inputAudio: inputAudio && Boolean(requestedAudio), readAudio: inputAudio && readAudio },
   );
   if (recordingAccount) {
     pluginAttempt.params.recordingAccount = recordingAccount;
@@ -796,6 +847,7 @@ function withoutPluginHarnessPrivateState(
 ) {
   const {
     admittedRunContext: _admittedRunContext,
+    fullAccessConsentSessionId: _fullAccessConsentSessionId,
     thinkingExplicit: _thinkingExplicit,
     runtimePluginToolGrant: _runtimePluginToolGrant,
     assistantErrorTranscript: _assistantErrorTranscript,
@@ -813,6 +865,7 @@ function withoutPluginHarnessPrivateState(
     inputAttachmentMedia: _inputAttachmentMedia,
     supportsTurnScopedToolRestrictions: _supportsTurnScopedToolRestrictions,
     prepareContinuationRetryCount: _prepareContinuationRetryCount,
+    typedInChatWindow: _typedInChatWindow,
     __openclawSourceReplyDeliveryRuntime: _sourceReplyDeliveryRuntime,
     ...pluginParams
   } = params;
@@ -851,7 +904,7 @@ async function withoutInternalHarnessAuthority(
   harness: AgentHarnessImplementation,
   builtIn: boolean,
   ownerPluginId: string | undefined,
-  inputAudio: boolean,
+  audio: { inputAudio: boolean; readAudio: boolean },
 ): Promise<{
   params: import("./types.js").AgentHarnessAttemptParamsV3;
   closeHostCapabilities: () => void;
@@ -859,6 +912,7 @@ async function withoutInternalHarnessAuthority(
   setToolPolicyScope: (
     scope: "conversation" | "turn" | undefined,
     sessionEventSteerEligible?: boolean,
+    childToolPolicyScope?: "conversation" | "restricted-conversation",
   ) => void;
   runWithHostScope: <T>(run: () => Promise<T>) => Promise<T>;
 }> {
@@ -878,7 +932,7 @@ async function withoutInternalHarnessAuthority(
   const pluginParams = withoutPluginHarnessPrivateState(params);
   const host = createAgentHarnessHostCapabilities({
     attempt: params,
-    inputAudio,
+    ...audio,
     requiredNodeCommands: harness.cloudPlacement?.devicePlacement?.requiredNodeCommands,
     nativeModelPolicySupport: harness.nativeModelPolicySupport,
     nativeTools:

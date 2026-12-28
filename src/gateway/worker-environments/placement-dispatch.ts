@@ -2,7 +2,6 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfig } from "../../config/config.js";
 import {
   assertRequiredWorkerDispatch,
-  hasRequiredWorkerPolicy,
   RequiredWorkerProfileError,
 } from "../../config/required-worker-profile.js";
 import { normalizeCapabilityProviderId } from "../../plugins/provider-registry-shared.js";
@@ -25,6 +24,7 @@ import { createPlacementRecoveryActions } from "./placement-dispatch-recovery.js
 import {
   createWorkerPlacementDispatchStartup,
   type WorkerDevicePlacementRequirementResolver,
+  type WorkerDeviceReconnectWait,
 } from "./placement-dispatch-startup.js";
 import { createWorkerPlacementMoveAbandonment } from "./placement-move-abandon.js";
 import {
@@ -48,7 +48,6 @@ import {
   matchesWorkerPlacementTarget,
   type WorkerPlacementCancellationTarget,
 } from "./placement-target.js";
-import { captureRequiredDeviceDispatchOwner } from "./required-device-dispatch-scope.js";
 import type {
   WorkerPlacementDispatchRequest,
   WorkerPlacementAuthorization,
@@ -131,6 +130,7 @@ type WorkerPlacementDispatchOptions = WorkerPlacementReclaimBarriers &
     resolveGitAuthor?: (agentId: string) => { name?: string; email?: string } | undefined;
     resolveDevicePlacementRequirement?: WorkerDevicePlacementRequirementResolver;
     isCurrentNodePlacement?: WorkerNodePlacementAuthority;
+    waitForDevice?: WorkerDeviceReconnectWait;
   };
 
 export function createWorkerPlacementDispatchService(options: WorkerPlacementDispatchOptions) {
@@ -157,6 +157,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     authorize?: WorkerPlacementAuthorization,
     signal?: AbortSignal,
     awaitRequestedHandoff?: (signal?: AbortSignal) => Promise<void>,
+    waitForLostDevice = true,
   ): Promise<WorkerActiveDispatchPlacement> => {
     const request = resolvePairedDeviceDispatch(selection);
     using diagnostics = startSlowRequestDiagnostics<string>(
@@ -167,7 +168,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       undefined,
       ["workspaceResolution", "projectIntentPreparation"],
     );
-    const assertOwner = captureRequiredDeviceDispatchOwner(request);
     let dispatchActive = true;
     const assertCurrent = composePlacementAuthorization(authorize, () => {
       if (!dispatchActive) {
@@ -175,7 +175,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       }
       signal?.throwIfAborted();
       const config = getRuntimeConfig();
-      assertRequiredWorkerDispatch(config, request, assertOwner());
+      assertRequiredWorkerDispatch(config, request);
       if (request.inheritedProfile?.providerId === DEVICE_WORKER_PROVIDER_ID) {
         requireInheritedWorkerProfileAuthorization(
           request.profileId,
@@ -194,6 +194,9 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     const readNativeCredential = request.readNativeCredential;
     try {
       signal?.throwIfAborted();
+      if (request.expectedPlacement) {
+        await startup.validateDevicePlacement(request);
+      }
       placement = await options.runLocalBarrier({
         sessionId: request.sessionId,
         sessionKey: request.sessionKey,
@@ -404,6 +407,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         onTransition,
         authorize: assertCurrent,
         signal,
+        waitForLostDevice,
         ...(prepared ? { admittedNode: prepared.admittedNode } : {}),
       });
     } catch (error) {
@@ -579,7 +583,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     onTransition?: (placement: WorkerDispatchPlacement) => void,
   ): Promise<WorkerReclaimPlacement> => {
     authorize?.();
-    if (request.recoverToGateway && hasRequiredWorkerPolicy(getRuntimeConfig())) {
+    if (request.recoverToGateway && getRuntimeConfig().cloudWorkers?.requiredProfile) {
       throw new RequiredWorkerProfileError(
         "Gateway recovery is disabled by the required worker profile policy; Stop retains the workspace for remote recovery.",
       );
@@ -673,7 +677,8 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     placements,
     environments,
     runMoveBarrier: options.runMoveBarrier,
-    dispatch,
+    dispatch: (request, onTransition, authorize, signal) =>
+      dispatch(request, onTransition, authorize, signal, undefined, false),
     reclaimSource: (request, intent, authorize, onTransition) =>
       reclaimOnce(
         request,

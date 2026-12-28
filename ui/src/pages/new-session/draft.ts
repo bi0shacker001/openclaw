@@ -164,7 +164,6 @@ export class NewSessionDraft {
         preferenceScope: callbacks.preferenceScope,
         readPalettePreference: callbacks.readPalettePreference,
         readAgents: () => read().context?.agents,
-        readAgentId: () => this.place?.agentId,
         changed,
         updateComplete: callbacks.updateComplete,
         onInvalidate: (reset, outcome) => {

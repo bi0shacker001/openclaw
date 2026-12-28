@@ -27,6 +27,7 @@ import {
 import {
   isSubagentCancellationNotice,
   runWithSubagentCompletionBatchAuthority,
+  hasSameCompletionRequester,
   selectCompletionAuthorityBatch,
   assertRequiredCompletionCustody,
 } from "./subagent-completion-batch-authority.js";
@@ -466,6 +467,13 @@ class SubagentRunMap extends Map<string, SubagentRunRecord> {
     );
   }
 
+  hasSameCompletionRequester(observed: readonly SubagentRunRecord[]): boolean {
+    return hasSameCompletionRequester(
+      observed.map((entry) => this.currentValue(entry)),
+      this.completionAuthorities,
+    );
+  }
+
   runWithCompletionBatchAuthority<T>(
     observed: readonly SubagentRunRecord[],
     run: (authority?: SubagentCompletionCustody["authority"], requesterCwd?: string) => T,
@@ -805,7 +813,7 @@ export function getSubagentRunsForChildSession(
 
 export function getSubagentRunsForRequesterSession(
   requesterSessionKey: string,
-): Iterable<SubagentRunRecord> {
+): readonly SubagentRunRecord[] {
   return runsByRequesterSessionKey.get(requesterSessionKey) ?? emptyRunBucket;
 }
 

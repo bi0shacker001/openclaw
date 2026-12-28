@@ -12,11 +12,6 @@ import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import type { ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { MODEL_SELECTION_LOCKED_PARENT_FORK_MESSAGE } from "../auto-reply/reply/session-fork.js";
-import { getRuntimeConfig } from "../config/config.js";
-import {
-  captureRequiredWorkerSelectionAdmission,
-  type RequiredWorkerSelectionAdmission,
-} from "../config/required-worker-selection-admission.js";
 import type { InternalSessionEntry, SessionEntry } from "../config/sessions.js";
 import { resolveAgentMainSessionKey } from "../config/sessions/main-session.js";
 import {
@@ -41,6 +36,7 @@ import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.j
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   isIncognitoSessionKey,
+  isSubagentSessionKey,
   normalizeAgentId,
   parseAgentSessionKey,
   resolveAgentIdFromSessionKey,
@@ -261,6 +257,11 @@ async function createGatewaySessionInScope(
   if (initialTargetError) {
     return initialTargetError;
   }
+  if (params.sidebarRoot && isSubagentSessionKey(explicitTargetKey)) {
+    return invalidSessionRequest(
+      "cannot place a hidden subagent run at the top level; use a persistent session instead",
+    );
+  }
 
   const childIntentError = resolveSessionCreateChildIntentError(params, parentSessionKey);
   if (childIntentError) {
@@ -295,13 +296,6 @@ async function createGatewaySessionInScope(
     canonicalParentSessionKey = parent.canonicalKey;
     parentSessionEntry = parent.entry;
     parentSessionTarget = parent.target;
-  }
-  if (params.cfg.cloudWorkers?.requiredAgentDevices !== undefined && parentSessionKey) {
-    // Do not copy parent context or workspace into a child before explicit child
-    // admission has been qualified, even when the requested profile is the same.
-    return invalidSessionRequest(
-      "Child and fork session creation are unavailable under required persona placement until isolated child admission is qualified.",
-    );
   }
   if (
     params.activeParentFork &&
@@ -503,6 +497,7 @@ async function createGatewaySessionInScope(
       );
       const workspaceDir = resolveAgentWorkspaceDir(params.cfg, parentAgentId);
       if (hasInternalHookListeners("command", "new")) {
+        params.markEffects?.();
         await triggerInternalHook(
           createInternalHookEvent("command", "new", canonicalParentSessionKey, {
             agentId: parentAgentId,
@@ -523,6 +518,7 @@ async function createGatewaySessionInScope(
         storePath: parentSessionTarget.storePath,
         entry: parentEntry,
         reason: "new",
+        beforeRun: params.markEffects,
       });
     }
 
@@ -652,6 +648,9 @@ async function createGatewaySessionInScope(
     const loadModelCatalog = params.loadGatewayModelCatalogSnapshot;
     let preparedModelCatalog: ModelCatalogSnapshot | undefined;
     onPhase?.("snapshot");
+    if (incognito) {
+      params.markEffects?.();
+    }
     startStorage?.();
     const created = await createSessionEntryWithTranscript<ErrorShape>(
       {
@@ -725,42 +724,8 @@ async function createGatewaySessionInScope(
             return { ok: false, error: selectionError };
           }
         }
-        let requiredWorkerSelection: RequiredWorkerSelectionAdmission | undefined;
-        if (params.cfg.cloudWorkers?.requiredAgentDevices !== undefined) {
-          if (!assertPreparedTargetCurrent || target.agentId !== agentId) {
-            return invalidSessionRequest(
-              "Required persona session creation has no canonical retained roster target.",
-            );
-          }
-          if (
-            existingEntry &&
-            (!target.readSource ||
-              target.readSource.agentId !== target.agentId ||
-              target.readSource.path !== target.storePath)
-          ) {
-            return invalidSessionRequest(
-              "Required persona existing session source is not canonical.",
-            );
-          }
-          requiredWorkerSelection = captureRequiredWorkerSelectionAdmission({
-            cfg: params.cfg,
-            getConfig: params.getCurrentConfig ?? getRuntimeConfig,
-            source: existingEntry
-              ? {
-                  kind: "existing",
-                  owner: {
-                    agentId: target.agentId,
-                    sessionKey: target.canonicalKey,
-                    storageOwnerAgentId: target.readSource!.agentId,
-                  },
-                }
-              : { kind: "new", rosterAgentId: agentId, canonicalKey: target.canonicalKey },
-            assertSource: assertPreparedTargetCurrent,
-          });
-        }
         const patched = await projectSessionsPatchEntry({
           cfg: params.cfg,
-          requiredWorkerSelection,
           existingEntry: targetEntry,
           validationSelection:
             currentParentSessionEntry &&
@@ -949,6 +914,7 @@ async function createGatewaySessionInScope(
               createdNewEntry && params.creation?.via === "spawn" && Boolean(spawnToolPolicy),
             requesterSenderIsOwner: params.creation?.requesterSenderIsOwner,
           }),
+          ...(createdNewEntry && params.sidebarRoot ? { sidebarRoot: true } : {}),
         };
         let validateAccountModel: (() => ErrorShape | undefined) | undefined;
         if (params.fork !== true) {
@@ -983,7 +949,6 @@ async function createGatewaySessionInScope(
         });
         const runtimeSelection = await prepareSessionCreateRuntimeSelection({
           request: params,
-          requiredWorkerSelection,
           operatorAuthority,
           agentId: target.agentId,
           sessionKey: target.canonicalKey,

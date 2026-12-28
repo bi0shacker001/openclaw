@@ -22,6 +22,7 @@ import {
 import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run-entry-cli.js";
 import type { CompactionAccountingFact } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
+import { isMemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -75,6 +76,7 @@ export async function runCliFallbackCandidate(
 ): ReturnType<typeof runCliAgentWithLifecycle> {
   assertParticipationRuntime(readRunOperatorAuthority(params)?.participationCeiling, "cli");
   const turn = params.turn;
+  const scribe = turn.followupRun.run.toolBindings?.knowledge_scribe;
   const audio = promptAudioInput({
     media: turn.followupRun.media,
     replyOperation: turn.replyOperation,
@@ -311,6 +313,10 @@ export async function runCliFallbackCandidate(
               assertCurrent: assertSettlementCurrent,
             })
           : current;
+        // CLI tooling reads the session entry and MCP also considers the exec override.
+        // Keep both projections local to the admitted scheduled turn.
+        const scheduledReadOnly =
+          params.preparedRunAdmission?.executionGrant?.scheduledOwnerReadOnly;
         const candidateResult = await runCliAgentWithLifecycle({
           runId: params.runId,
           lifecycleGeneration: params.lifecycleGeneration,
@@ -438,6 +444,7 @@ export async function runCliFallbackCandidate(
               params.turn.followupRun.run.cliSessionBindingFacts?.sourceReplyDeliveryMode,
             ),
             ...buildReplyRunStateParams(turn.followupRun.run),
+            ...(isMemoryScribeSelection(scribe) && { toolBindings: { knowledge_scribe: scribe } }),
             diagnosticOwner,
             publishContext,
             sessionId: turn.followupRun.run.sessionId,
@@ -446,7 +453,12 @@ export async function runCliFallbackCandidate(
               : {}),
             sessionKey,
             sessionTarget,
-            sessionEntry,
+            sessionEntry: scheduledReadOnly
+              ? {
+                  ...(sessionEntry ?? { sessionId: turn.followupRun.run.sessionId, updatedAt: 0 }),
+                  permissionMode: "read-only",
+                }
+              : sessionEntry,
             chatType:
               normalizeChatType(turn.followupRun.originatingChatType) ??
               normalizeChatType(turn.sessionCtx.ChatType) ??
@@ -460,6 +472,7 @@ export async function runCliFallbackCandidate(
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,
             beforePrompt: scheduledNoticePrompt(params.runId),
+            execCompletion: turn.followupRun.run.internalEventExecution?.execCompletion,
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
             persistAssistantTranscript:
@@ -483,7 +496,9 @@ export async function runCliFallbackCandidate(
             modelContextTokens: selectedModelEntry?.contextTokens,
             contextWindow: sessionEntry?.contextWindow,
             provider: params.cliExecutionProvider,
-            execOverrides: turn.followupRun.run.execOverrides,
+            execOverrides: scheduledReadOnly
+              ? { ...turn.followupRun.run.execOverrides, mode: "deny" }
+              : turn.followupRun.run.execOverrides,
             bashElevated: turn.followupRun.run.bashElevated,
             model: params.model,
             thinkLevel: params.candidateThinkLevel,
@@ -517,6 +532,7 @@ export async function runCliFallbackCandidate(
             messageProvider: hookMessageProvider,
             currentChannelId:
               turn.followupRun.originatingTo ?? turn.sessionCtx.OriginatingTo ?? turn.sessionCtx.To,
+            currentMessagingTarget: cliThreadingContext.currentMessagingTarget,
             senderId: turn.followupRun.run.senderId,
             senderName: turn.followupRun.run.senderName,
             senderUsername: turn.followupRun.run.senderUsername,

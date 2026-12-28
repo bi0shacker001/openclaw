@@ -44,6 +44,7 @@ import {
 } from "../../system-agent/transcript-store.js";
 import type { SystemAgentWorkerSession } from "../../system-agent/worker-session.js";
 import { WizardSession } from "../../wizard/session.js";
+import { isChannelAccountStopped } from "../channel-health-policy.js";
 import { createSystemAgentWorkerSession } from "../system-agent-worker-session.js";
 import { openFirstRunWelcome, startFirstRunWelcome } from "./first-run-welcome.js";
 import {
@@ -310,17 +311,6 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSystemAgentChatParams, "openclaw.chat", respond)) {
       return;
     }
-    // Ask OpenClaw has no canonical configured persona session owner. Until
-    // separately integrated, never run it locally or on a different persona.
-    if (context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined) {
-      reject(
-        errorShape(
-          ErrorCodes.UNAVAILABLE,
-          "Ask OpenClaw is unavailable under required persona device placement.",
-        ),
-      );
-      return;
-    }
     const inputError = getSystemAgentChatInputError(params);
     if (inputError) {
       reject(errorShape(ErrorCodes.INVALID_REQUEST, inputError));
@@ -330,9 +320,6 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
     const env = { ...process.env };
     let ownedSession: SystemAgentChatSession | undefined;
     const assertSessionCurrent = () => {
-      if (context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined) {
-        throw new Error("Required persona device policy changed; Ask OpenClaw is unavailable.");
-      }
       if (context.systemAgentSessions.get(params.sessionId) !== ownedSession) {
         throw new Error(
           "This OpenClaw chat changed while the change was being saved. Check the current settings before making a new request.",
@@ -499,6 +486,11 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           deps: {
             gatewayHostLifecycle: context.hostLifecycle,
             applyPluginRuntime: context.applyPluginLifecycleChange,
+            isChannelAccountStopped: (channel, accountId) =>
+              isChannelAccountStopped(
+                context.getRuntimeSnapshot({ channelId: channel, inspectAccounts: false })
+                  .channelAccounts[channel]?.[accountId],
+              ),
           },
           ...(workerSession
             ? { disposeWorkerSession: workerSession.dispose }
@@ -671,6 +663,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           engine: session.engine,
           input: params,
           ...(workerSession ? { askWorker } : {}),
+          assertCurrent: authority.assertCurrent,
         });
         if (!turnReply) {
           reject(errorShape(ErrorCodes.INVALID_REQUEST, "OpenClaw chat input is missing."));

@@ -5,7 +5,6 @@ import {
 } from "../../../packages/gateway-protocol/src/client-info.js";
 import { validateAgentsListParams } from "../../../packages/gateway-protocol/src/index.js";
 import { listAgentIds, resolveAgentConfig } from "../../agents/agent-scope-config.js";
-import { validateRequiredAgentDeviceBindings } from "../../config/required-agent-device-placement.js";
 import { prepareOperatorModelPresentation } from "../operator-model-presentation.js";
 import {
   authorizeCurrentOperatorRoleScopes,
@@ -95,49 +94,13 @@ export const agentListHandlers: GatewayRequestHandlers = {
         policyConfig: context.getCommittedRuntimeConfig?.() ?? currentConfig,
         client,
       });
-      const requiredMap = currentConfig.cloudWorkers?.requiredAgentDevices;
-      const requiredProfiles = currentConfig.cloudWorkers?.profiles ?? {};
-      if (params.includeSessionPlacement === true && requiredMap !== undefined) {
-        validateRequiredAgentDeviceBindings(requiredMap, requiredProfiles);
-      }
-      const mappedPolicy =
-        params.includeSessionPlacement === true && requiredMap !== undefined
-          ? {
-              requiredAgentProfiles: Object.fromEntries(
-                agents.flatMap((agent) => {
-                  if (!Object.hasOwn(requiredMap, agent.id)) {
-                    return [];
-                  }
-                  const binding = requiredMap[agent.id]!;
-                  const profile = requiredProfiles[binding.profileId]!;
-                  return [
-                    [
-                      agent.id,
-                      {
-                        id: binding.profileId,
-                        providerId: profile.provider,
-                        ...(binding.workspacePath ? { persistentWorkspace: true as const } : {}),
-                        executionModes:
-                          context.workerEnvironmentService?.supportsExecutionMode(
-                            binding.profileId,
-                            "remote-exec",
-                          ) === true
-                            ? ["remote-exec" as const]
-                            : [],
-                      },
-                    ],
-                  ];
-                }),
-              ),
-            }
-          : undefined;
       const required = currentConfig.cloudWorkers?.requiredProfile;
       const profile = required ? currentConfig.cloudWorkers?.profiles?.[required] : undefined;
       const projected =
         params.includeSessionPlacement === true
           ? {
               ...result,
-              sessionPlacement: mappedPolicy ?? {
+              sessionPlacement: {
                 ...(dispatchableWorkerProfileIds(listWorkerProfiles(context), {
                   context,
                   client,

@@ -150,11 +150,6 @@ on:
         type: string
   workflow_call:
     inputs:
-      beta2_hosted:
-        description: Use GitHub-hosted Telegram for self-contained 2026.12.21 stable, beta.2 and beta.3 FRV only
-        type: boolean
-        required: false
-        default: false
       runner_group:
         description: Optional dedicated release runner group; empty retains the current labels
         required: false
@@ -1411,10 +1406,12 @@ jobs:
           retention-days: 7
 
       - name: Check packaged 1Password SecretRef resolver in managed layout
+        if: ${{ !cancelled() && steps.npm12_install.outcome == 'success' }}
         shell: bash
         run: node scripts/check-managed-onepassword-resolver.mjs "$RUNNER_TEMP/openclaw-npm12-prefix"
 
       - name: Check Bonjour native entry in installed package
+        if: ${{ !cancelled() && steps.npm12_install.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -1441,6 +1438,7 @@ jobs:
           NODE
 
       - name: Check headless cron script background child
+        if: ${{ !cancelled() && steps.npm12_install.outcome == 'success' }}
         run: |
           env -i PATH="$PATH" TMPDIR="$RUNNER_TEMP" bash scripts/e2e/cron-script-child-outlives-job.sh \
             "$RUNNER_TEMP/openclaw-npm12-prefix/bin/openclaw"
@@ -1566,7 +1564,6 @@ jobs:
     if: needs.resolve_package.outputs.telegram_enabled == 'true'
     uses: ./.github/workflows/npm-telegram-beta-e2e.yml
     with:
-      beta2_hosted: ${{ inputs.beta2_hosted || false }}
       runner_group: ${{ inputs.runner_group }}
       allow_frozen_target_scenario_omissions: ${{ inputs.allow_frozen_target_scenario_omissions || false }}
       package_spec: ${{ inputs.package_spec }}

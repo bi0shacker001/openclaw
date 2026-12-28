@@ -1,10 +1,7 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { resolveRequiredWorkerBinding } from "../config/required-worker-profile.js";
-import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { requireValidExecTarget, type ExecTarget } from "../infra/exec-approvals-core.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
-import { currentRequiredWorkerSessionOwner } from "./session-placement-admission.js";
 import { markToolExecutionNotStarted } from "./tool-effect-receipt.js";
 
 export function resolveRequestedExecTarget(params: { host?: unknown; node?: unknown }) {
@@ -133,45 +130,6 @@ export function resolveExecHost(
   defaults?: ExecToolDefaults,
 ) {
   const elevatedMode = resolveExecElevatedMode(defaults, params.elevated);
-  const current = getRuntimeConfigSnapshot();
-  const mapped =
-    current?.cloudWorkers?.requiredAgentDevices !== undefined ||
-    defaults?.config?.cloudWorkers?.requiredAgentDevices !== undefined;
-  if (mapped) {
-    const fail = () =>
-      markToolExecutionNotStarted(
-        new Error(
-          "Required persona exec must use its exact admitted remote sandbox; alternate or elevated hosts are unavailable.",
-        ),
-      );
-    const cfg = current ?? defaults?.config;
-    const requested = resolveRequestedExecTarget(params);
-    if (
-      !cfg?.cloudWorkers?.requiredAgentDevices ||
-      !defaults?.sessionId ||
-      requested === "node" ||
-      requested === "gateway" ||
-      defaults.host === "node" ||
-      normalizeOptionalString(defaults.node) ||
-      elevatedMode !== "off" ||
-      defaults.sandbox?.placement !== true ||
-      !defaults.sandbox.buildExecSpec
-    ) {
-      throw fail();
-    }
-    const owner = currentRequiredWorkerSessionOwner({
-      sessionId: defaults.sessionId,
-      agentId: defaults.executionAgentId ?? defaults.agentId,
-      sessionKey: defaults.runSessionKey ?? defaults.sessionKey,
-    });
-    const binding = resolveRequiredWorkerBinding(cfg, owner);
-    if (!binding || defaults.sandbox.placementNodeId !== binding.deviceId) {
-      throw fail();
-    }
-    // The prepared native sandbox rechecks the exact authenticated device,
-    // canonical source and generation on each backend operation.
-    return "sandbox";
-  }
   return resolveExecTarget({
     configuredTarget: defaults?.host,
     requestedTarget: resolveRequestedExecTarget(params),

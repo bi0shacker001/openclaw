@@ -21,7 +21,6 @@ import {
   type WorkerSessionPlacementIdentity,
 } from "./placement-record.js";
 import { isFailedWorkerPlacementEnvironmentGone } from "./placement-target.js";
-import { captureRequiredDeviceDispatchOwner } from "./required-device-dispatch-scope.js";
 import type {
   WorkerPlacementDispatchRequest,
   WorkerPlacementAuthorization,
@@ -97,10 +96,9 @@ export function createWorkerPlacementMoveService(options: {
     authorize?: WorkerPlacementAuthorization,
     signal?: AbortSignal,
   ): Promise<WorkerMovePlacement> => {
-    const assertOwner = captureRequiredDeviceDispatchOwner(request);
     const assertCurrent = composePlacementAuthorization(authorize, () => {
       signal?.throwIfAborted();
-      assertRequiredWorkerMove(getRuntimeConfig(), request.target, assertOwner());
+      assertRequiredWorkerMove(getRuntimeConfig(), request.target);
     });
     let intent: WorkerPlacementMoveIntent | undefined;
     let local: WorkerReclaimPlacement | undefined;

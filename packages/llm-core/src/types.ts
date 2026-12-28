@@ -82,6 +82,7 @@ export interface StreamOptions {
   onProviderWait?: (reason: "response" | "slot" | null) => void;
   onActiveResponse?: (control: {
     steer(messages: readonly UserMessage[]): Promise<boolean>;
+    prepareSteer?(messages: readonly UserMessage[]): Promise<(() => Promise<boolean>) | undefined>;
     needsContinuation?: () => boolean;
   }) => (() => void) | void;
   asyncToolExecution?: boolean;
@@ -110,6 +111,7 @@ export interface ImagesOptions {
 export type ProviderImagesOptions = ImagesOptions & Record<string, unknown>;
 
 export interface SimpleStreamOptions extends StreamOptions {
+  openclawProviderRetryManaged?: boolean;
   serviceTier?: "default" | "priority";
   reasoning?: ModelThinkingLevel;
   thinkingBudgets?: ThinkingBudgets;
@@ -164,6 +166,7 @@ export interface ProviderReplayState {
   baseUrlHash?: string;
   sessionHash?: string;
   authProfileHash?: string;
+  resolvedModel?: string;
 }
 
 export interface ImageContent {
@@ -588,6 +591,7 @@ export interface VercelGatewayRouting {
 
 export interface Model<TApi extends Api = Api> {
   id: string;
+  wireModelId?: string;
   name: string;
   api: TApi;
   provider: Provider;

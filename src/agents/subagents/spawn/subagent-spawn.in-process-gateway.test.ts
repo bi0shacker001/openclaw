@@ -173,27 +173,6 @@ describe("spawnSubagentDirect in-process Gateway collector launch", () => {
     }
   });
 
-  it("fails closed before child spawn for a mapped persona", async () => {
-    await configure({
-      agents: workspaceAgents("main"),
-      cloudWorkers: {
-        profiles: {
-          required: { provider: "device", install: "bundle", settings: { device: "b".repeat(64) } },
-        },
-        requiredAgentDevices: { main: { profileId: "required", deviceId: "b".repeat(64) } },
-      },
-    });
-    const result = await spawnSubagentDirect(
-      { task: "synthetic child", agentId: "main" },
-      { agentSessionKey: "agent:main:main" },
-    );
-    expect(result).toMatchObject({
-      status: "error",
-      error: expect.stringContaining("exact persona device inheritance"),
-    });
-    expect(persistRegistryRows).not.toHaveBeenCalled();
-  });
-
   it("launches queued collectors after the parent admission lease is released", async ({
     signal,
   }) => {

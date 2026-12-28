@@ -1,9 +1,6 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
-import {
-  assertRequiredWorkerSelection,
-  hasRequiredWorkerPolicy,
-} from "../../config/required-worker-profile.js";
+import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
@@ -48,7 +45,6 @@ import { withAgentPromptProjects } from "../prompt-projects.js";
 import { settleFailedRequesterRun, settleRequesterRun } from "../requester-run-settlement.js";
 import { resolveAgentRunAbortLifecycleFields } from "../run-termination.js";
 import {
-  currentRequiredWorkerSessionOwner,
   resolveSessionPlacementRuntimeOverride,
   withRequiredSessionPlacement,
 } from "../session-placement-admission.js";
@@ -58,6 +54,7 @@ import {
   EMBEDDED_CYBER_FAILOVER_TRIGGER_CODE,
   isEmbeddedCyberFailoverTargetUsable,
   isReplaySafeEmbeddedOpenAiCyberRefusal,
+  isReplaySafeEmbeddedProviderRefusal,
   recordEmbeddedCyberFailoverTargetUnavailable,
   resolveEmbeddedCyberFailoverConfig,
 } from "./embedded-cyber-failover.js";
@@ -88,6 +85,7 @@ import type {
   EmbeddedAgentRunEntryParams,
   EmbeddedAgentRunEntryResult,
 } from "./run-entry.types.js";
+import type { RunModelWorkState } from "./run/retry-budget.js";
 import type { EmbeddedAgentMeta, EmbeddedAgentRunResult } from "./types.js";
 import { createUsageAccumulator } from "./usage-accumulator.js";
 
@@ -111,16 +109,12 @@ export async function runEmbeddedAgentEntry<T extends EmbeddedAgentRunResult>(
     abortSignal: params.abortSignal,
   };
   try {
-    const requestedRuntime = params.harness.resolveRuntimeOverride(
-      params.selection.provider,
-      params.selection.model,
-    );
-    const mapped = params.selection.cfg.cloudWorkers?.requiredAgentDevices !== undefined;
-    if (!mapped) {
-      assertRequiredWorkerSelection(params.selection.cfg, { agentRuntime: requestedRuntime });
-    } else if (requestedRuntime && !["openclaw", "auto", "default"].includes(requestedRuntime)) {
-      throw new Error("Required persona sessions must use OpenClaw worker runtime.");
-    }
+    assertRequiredWorkerSelection(params.selection.cfg, {
+      agentRuntime: params.harness.resolveRuntimeOverride(
+        params.selection.provider,
+        params.selection.model,
+      ),
+    });
     const result = await withRequiredSessionPlacement(
       params.identity,
       {
@@ -128,16 +122,7 @@ export async function runEmbeddedAgentEntry<T extends EmbeddedAgentRunResult>(
         assertCurrent: admission?.assertSourceCurrent,
         signal: params.abortSignal,
       },
-      () => {
-        if (mapped) {
-          assertRequiredWorkerSelection(
-            params.selection.cfg,
-            { agentRuntime: requestedRuntime },
-            currentRequiredWorkerSessionOwner(params.identity),
-          );
-        }
-        return withAgentPromptProjects(() => runEmbeddedAgentEntryInternal(params));
-      },
+      () => withAgentPromptProjects(() => runEmbeddedAgentEntryInternal(params)),
     );
     await settleRequesterRun(requester, result.result, () => admission?.assertSourceCurrent());
     return result;
@@ -152,7 +137,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   const operatorAuthority = readPreparedRunOperatorAuthority(params.preparedRunAdmission);
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(params.identity.runId);
   const runContext = getAgentRunContext(params.identity.runId);
-  const modelWorkState = { hasModelWork: false };
+  const modelWorkState: RunModelWorkState = { hasModelWork: false };
   const placementRuntime = await resolveSessionPlacementRuntimeOverride(params.identity);
   const assertCurrent = () => {
     params.abortSignal?.throwIfAborted();
@@ -217,13 +202,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   });
   const resolveRuntimeOverride = (provider: string, model: string) => {
     const requestedRuntime = params.harness.resolveRuntimeOverride(provider, model);
-    assertRequiredWorkerSelection(
-      params.selection.cfg,
-      { agentRuntime: requestedRuntime },
-      currentRequiredWorkerSessionOwner(params.identity),
-    );
+    assertRequiredWorkerSelection(params.selection.cfg, { agentRuntime: requestedRuntime });
     const policy = resolveAgentHarnessPolicy(harnessContext(provider, model));
-    if (hasRequiredWorkerPolicy(params.selection.cfg)) {
+    if (params.selection.cfg.cloudWorkers?.requiredProfile) {
       return policy.runtime;
     }
     if (
@@ -331,6 +312,15 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
       : prepare());
     preparedHarnessRuntimes.add(key);
   };
+  const hasDeliveredOutput = () => {
+    const evidence = readChannelDeliveryEvidence?.();
+    return (
+      evidence !== undefined &&
+      (evidence.hasDirectlySentBlockReply ||
+        evidence.hasBlockReplyPipelineOutput ||
+        evidence.hasRetryBlockedDelivery)
+    );
+  };
   const canFallback = committedSideEffect
     ? () => !committedSideEffect()
     : readChannelDeliveryEvidence
@@ -349,12 +339,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           if (runContext?.transcriptContinuation) {
             return true;
           }
-          const evidence = readChannelDeliveryEvidence();
-          return (
-            !evidence.hasDirectlySentBlockReply &&
-            !evidence.hasBlockReplyPipelineOutput &&
-            !evidence.hasRetryBlockedDelivery
-          );
+          return !hasDeliveredOutput();
         }
       : undefined;
   const hasCommittedSideEffect = canFallback ? () => !canFallback() : undefined;
@@ -454,6 +439,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           }
         },
         prepareAgentHarnessRuntime: prepareHarnessRuntime,
+        startsOver: async () => {
+          if (!(await modelWorkState.offline) || params.abortSignal?.aborted) {
+            return false;
+          }
+          modelWorkState.offline = undefined;
+          modelWorkState.waitsForNetwork = true;
+          return true;
+        },
         onFallbackStep: params.onFallbackStep,
         ...(params.behavior.kind === "maintenance"
           ? {}
@@ -510,7 +503,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             ? { provider, modelId: model, fallbacksOverride: [] }
             : hookOwnsFallbacks
               ? { provider, modelId: model, fallbacksOverride: selection.fallbacksOverride }
-              : candidateIndex === 0 && options.modelRoutingProvenance.stage === "initial"
+              : (candidateIndex === 0 || modelWorkState.waitsForNetwork) &&
+                  options.modelRoutingProvenance.stage === "initial"
                 ? hookSelection
                 : undefined;
           candidateIndex += 1;
@@ -634,6 +628,8 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
                 observeMeteredPhase: (phase) => {
                   if (phase === "assistant_output_started" || phase === "tool_execution_started") {
                     modelWorkState.hasModelWork = true;
+                    modelWorkState.offline = undefined;
+                    modelWorkState.waitsForNetwork = undefined;
                   }
                   if (
                     phase === "model_call_started" ||
@@ -700,6 +696,14 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             }
             attempted = result.meta.providerStarted === false ? undefined : result.meta.agentMeta;
             completedCandidates.push(result.meta.agentMeta);
+            if (
+              runContext?.transcriptContinuation &&
+              result.meta.providerRefusalHandoff &&
+              isReplaySafeEmbeddedProviderRefusal(result) &&
+              !hasDeliveredOutput()
+            ) {
+              runContext.transcriptContinuation = undefined;
+            }
             const classification = classifyResult(result);
             if (classification) {
               candidateErrorTranscripts.set(result, assistantErrorTranscript.snapshot());

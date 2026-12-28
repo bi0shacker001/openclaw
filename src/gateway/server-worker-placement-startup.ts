@@ -3,7 +3,6 @@ import { resolveConfiguredGitHubToolIdentity } from "../agents/github-tool-ident
 import type { SessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import { installSessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import { getRuntimeConfig } from "../config/config.js";
-import { hasRequiredWorkerPolicy } from "../config/required-worker-profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -46,7 +45,7 @@ import {
 import { recoverGatewayWorkerPlacementWorkspaces } from "./server-worker-placement-workspace-recovery.js";
 import { createRepositoryGatewayMovePreparation } from "./session-repository-materialization.js";
 import { createDevicePlacementAuthority } from "./worker-environments/device-placement-eligibility.js";
-import { getNodeBundleTunnelDeviceId } from "./worker-environments/node-carrier-binding.js";
+import { getNodeTunnelDeviceId } from "./worker-environments/node-carrier-binding.js";
 import {
   createNodeWorkspaceRetainCoordinator,
   type NodeWorkerBundleRetention,
@@ -66,7 +65,6 @@ import type { WorkerSessionPlacementStore } from "./worker-environments/placemen
 import { findPendingWorkerWorkspaceResult } from "./worker-environments/placement-workspace-result.js";
 import { refreshRepositoryRefs } from "./worker-environments/repository-ref-refresh.js";
 import { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
-import { captureRequiredDeviceTransportProof } from "./worker-environments/required-device-transport.js";
 import type { WorkerEnvironmentService } from "./worker-environments/service.js";
 import { createWorkerPlacementRedispatch } from "./worker-environments/worker-placement-redispatch.js";
 import type { WorkerTurnPartialIdentity } from "./worker-environments/worker-turn-failure.js";
@@ -229,6 +227,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
       runnerAvailability,
       resolveDevicePlacementRequirement,
       isCurrentNodePlacement: createDevicePlacementAuthority(() => nodeWorkerSupervisorTransport),
+      waitForDevice: runtimeRefresh.waitForDevice,
       withPreparedRecovery,
       ...reclaimBarriers,
       runLocalBarrier: createGatewayWorkerPlacementLocalDispatchBarrier({
@@ -316,7 +315,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
   const withRequiredSession: SessionPlacementAdmissionProvider["withRequiredSession"] = async (
     ...args
   ) => {
-    if (!hasRequiredWorkerPolicy(getRuntimeConfig())) {
+    if (!getRuntimeConfig().cloudWorkers?.requiredProfile) {
       return await args[1](() => {});
     }
     const { createRequiredWorkerSessionPreparation } = await loadRequiredWorkerPreparation();
@@ -365,23 +364,12 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
   });
   const admissionProvider = createWorkerSessionTurnPlacementProvider({
     withRequiredSession,
-    captureRequiredDeviceTransport: async (requiredDeviceId) => {
-      const transport = nodeWorkerSupervisorTransport;
-      if (!transport) {
-        throw new Error("Required persona signed node transport is unavailable");
-      }
-      return await captureRequiredDeviceTransportProof({
-        requiredDeviceId,
-        getCurrentNode: (deviceId) => transport.getCurrentNode(deviceId),
-        isCurrent: (proof) =>
-          nodeWorkerSupervisorTransport === transport && transport.isCurrent(proof),
-      });
-    },
     environments: params.environments,
     placements: params.placements,
     resolveWorkspace,
     reconcileActivePlacement: async (id) => await dispatchService.reconcileActive(id),
     waitForAdmissionNode: runtimeRefresh.wait,
+    observeDeviceWait: runtimeRefresh.observeDeviceWait,
     waitForInitialPlacement: dispatchService.waitForInitialPlacement,
     dispatchChild: dispatchService.dispatch,
     redispatchPlacement,
@@ -493,7 +481,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
                 result.gatewayInstanceId !== params.placements.workspaceResultInstanceId()) &&
               environment?.ownerEpoch === result.ownerEpoch &&
               environment.attachedSessionIds.includes(result.sessionId) &&
-              getNodeBundleTunnelDeviceId(environment) === nodeId
+              getNodeTunnelDeviceId(environment) === nodeId
             ) {
               await dispatchService.reconcileActive(result.environmentId);
               if (

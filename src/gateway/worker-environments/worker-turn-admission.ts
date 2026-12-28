@@ -4,7 +4,6 @@ import type {
   SessionPlacementAdmissionProvider,
   SessionPlacementTurnParams,
 } from "../../agents/session-placement-admission.js";
-import { captureRequiredWorkerSessionOwner } from "../../agents/session-placement-admission.js";
 import type {
   LocalTurnPlacementClaim,
   RequiredSessionPlacementAdmission,
@@ -13,11 +12,7 @@ import { withSessionPlacementForcedTerminalSettlement } from "../../agents/sessi
 import { withSessionPlacementTurnInput } from "../../agents/session-placement-turn-input.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { getRuntimeConfig } from "../../config/config.js";
-import {
-  assertRequiredWorkerLocalExecution,
-  resolveRequiredWorkerBinding,
-  resolveRequiredWorkerProfile,
-} from "../../config/required-worker-profile.js";
+import { assertRequiredWorkerLocalExecution } from "../../config/required-worker-profile.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
@@ -31,9 +26,6 @@ import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
-import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
-import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
-import { workerInferencePlacement } from "./inference-placement.js";
 import { assertMigratedPlacement } from "./placement-migration-guard.js";
 import { placementTurnOwner } from "./placement-record.js";
 import type {
@@ -44,6 +36,7 @@ import type {
 import { isExactAttachedEnvironment, matchesWorkerPlacementTarget } from "./placement-target.js";
 import type { WorkerRuntimeRefreshInFlight } from "./provider-runtime-refresh.js";
 import type { WorkerEnvironmentService } from "./service.js";
+import { abandonUnsavedDeviceResult } from "./unsaved-device-workspace.js";
 import { prepareWorkerTurnTranscriptSource } from "./worker-turn-transcript-target.js";
 import {
   projectWorkspaceResultConflict,
@@ -64,7 +57,6 @@ export type WorkerTurnAdmissionOptions = {
     assertCurrent: () => void;
   }) => Promise<void>;
   withRequiredSession?: RequiredSessionPlacementAdmission;
-  captureRequiredDeviceTransport?: (deviceId: string) => Promise<() => void>;
 };
 
 export async function admitWorkerTurn(
@@ -112,46 +104,11 @@ export async function admitWorkerTurn(
 
 export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOptions) {
   return {
-    async captureTransport(live: ActiveWorkerPlacement): Promise<() => void> {
-      const cfg = getRuntimeConfig();
-      if (cfg.cloudWorkers?.requiredAgentDevices === undefined) {
-        return () => {};
-      }
-      const assertOwner = captureRequiredWorkerSessionOwner(live);
-      const owner = assertOwner();
-      const binding = resolveRequiredWorkerBinding(cfg, owner)!;
-      if (!options.captureRequiredDeviceTransport) {
-        throw new Error("Required persona transport proof is unavailable");
-      }
-      const assertTransport = await options.captureRequiredDeviceTransport(binding.deviceId);
-      return () => {
-        const current = resolveRequiredWorkerBinding(getRuntimeConfig(), assertOwner());
-        if (
-          current?.profileId !== binding.profileId ||
-          current?.deviceId !== binding.deviceId ||
-          current?.workspacePath !== binding.workspacePath
-        ) {
-          throw new Error("Required persona binding changed during turn; no fallback");
-        }
-        assertTransport();
-      };
-    },
     assertLocalAllowed() {
       assertRequiredWorkerLocalExecution(getRuntimeConfig());
     },
-    assertCurrent(
-      live: WorkerSessionPlacementRecord | undefined,
-      capturedOwner?: ReturnType<typeof captureRequiredWorkerSessionOwner>,
-    ) {
-      const cfg = getRuntimeConfig();
-      // Candidate map requires the AsyncLocalStorage scope installed by the
-      // current canonical storage/placement admission, not merely a stored row.
-      const owner =
-        live && cfg.cloudWorkers?.requiredAgentDevices !== undefined
-          ? (capturedOwner ?? captureRequiredWorkerSessionOwner(live))()
-          : undefined;
-      const binding = resolveRequiredWorkerBinding(cfg, owner);
-      const required = resolveRequiredWorkerProfile(cfg, owner);
+    assertCurrent(live: WorkerSessionPlacementRecord | undefined) {
+      const required = getRuntimeConfig().cloudWorkers?.requiredProfile;
       if (required) {
         const environment = live?.environmentId
           ? options.environments.get(live.environmentId)
@@ -160,16 +117,7 @@ export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOp
           !live ||
           live.state === "local" ||
           live.executionMode !== "remote-exec" ||
-          (environment && environment.profileId !== required) ||
-          (binding !== undefined &&
-            (live.state !== "active" ||
-              !environment ||
-              !isExactAttachedEnvironment(environment, live) ||
-              environment.nodeDeviceId !== binding.deviceId ||
-              environment.providerId !== DEVICE_WORKER_PROVIDER_ID ||
-              workerInferencePlacement(environment) !== "gateway" ||
-              (live.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF &&
-                (!binding.workspacePath || live.remoteWorkspaceDir !== binding.workspacePath))))
+          (environment && environment.profileId !== required)
         ) {
           throw new Error(
             "The live placement no longer satisfies the required worker profile policy.",
@@ -226,6 +174,7 @@ export async function hasWorkerResultToSettle(
 
 export async function waitForPendingWorkerResult(params: {
   placements: WorkerSessionPlacementStore;
+  environments: Pick<WorkerEnvironmentService, "get">;
   sessionId: string;
   signal?: AbortSignal;
 }): Promise<void> {
@@ -237,7 +186,8 @@ export async function waitForPendingWorkerResult(params: {
   params.signal?.throwIfAborted();
   if (
     !facts.placements.get(params.sessionId)?.turnClaim &&
-    facts.pendingResults.has(params.sessionId)
+    facts.pendingResults.has(params.sessionId) &&
+    !(await abandonUnsavedDeviceResult(params))
   ) {
     throw new Error(
       "Workspace recovery is still pending after its turn ended. " +

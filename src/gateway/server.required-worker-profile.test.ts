@@ -29,7 +29,6 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
-import { DEVICE_FOLDER_MANIFEST_REF } from "../worker/device-folder.js";
 import * as chatSendOwner from "./server-methods/chat-send-external-entry.js";
 import { disposeSessionReadContexts } from "./server-methods/sessions-read-cache.test-support.js";
 import {
@@ -46,7 +45,6 @@ import {
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
 import { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
-import { ACTIVE_PLACEMENT } from "./worker-environments/placement-dispatch-coordinator.test-support.js";
 import { createDispatchEnvironmentFixtures } from "./worker-environments/placement-dispatch-test-fixtures.js";
 import type { WorkerPlacementDispatchService } from "./worker-environments/placement-dispatch.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
@@ -57,6 +55,10 @@ import {
 import { stagePlacementTurnClaimWorkerPublication } from "./worker-environments/placement-turn-authority.js";
 import type { ensureWorkerSessionPlacement } from "./worker-environments/session-placement-lifecycle.js";
 import { createWorkerPlacementRedispatch } from "./worker-environments/worker-placement-redispatch.js";
+
+function mainSessionIdentity(sessionId: string) {
+  return { agentId: "main", sessionKey: `agent:main:${sessionId}`, sessionId };
+}
 
 function requiredDevice(
   settings: { device: string; inference?: "gateway" | "worker" },
@@ -424,11 +426,7 @@ test.each(["device", "Device"])(
     await config.writeConfigFile({
       cloudWorkers: requiredDevice({ device: "node", inference: "gateway" }, { provider }),
     });
-    const identity = {
-      agentId: "main",
-      sessionKey: "agent:main:required-sandbox",
-      sessionId: "required-sandbox",
-    };
+    const identity = mainSessionIdentity("required-sandbox");
     await upsertSessionEntryCore(
       { ...identity, storePath },
       { sessionId: identity.sessionId, updatedAt: Date.now(), sandbox: "required" },
@@ -460,11 +458,7 @@ test.each([
         profiles: { "required-worker": { provider: "fake" } },
       },
     });
-    const identity = {
-      agentId: "main",
-      sessionKey: "agent:main:recorded-sandbox",
-      sessionId: "recorded-sandbox",
-    };
+    const identity = mainSessionIdentity("recorded-sandbox");
     await upsertSessionEntryCore(
       { ...identity, storePath },
       { sessionId: identity.sessionId, updatedAt: Date.now(), sandbox: "required" },
@@ -539,11 +533,7 @@ test("required preparation awaits rejection of a missing repository workspace be
   await config.writeConfigFile({
     cloudWorkers: requiredDevice({ device: "node" }),
   });
-  const identity = {
-    agentId: "main",
-    sessionKey: "agent:main:missing-required-workspace",
-    sessionId: "missing-required-workspace",
-  };
+  const identity = mainSessionIdentity("missing-required-workspace");
   await upsertSessionEntryCore(
     { ...identity, storePath },
     { sessionId: identity.sessionId, updatedAt: Date.now(), repositoryWorkspaceId: "missing" },
@@ -568,16 +558,8 @@ test.each(["unchanged", "caller", "runtime"] as const)(
     await config.writeConfigFile({
       cloudWorkers: requiredDevice({ device: "test-node" }),
     });
-    const identity = {
-      agentId: "main",
-      sessionKey: "agent:main:required-commit",
-      sessionId: "required-commit",
-    };
-    const caller = {
-      agentId: "main",
-      sessionKey: "agent:main:required-caller",
-      sessionId: "required-caller",
-    };
+    const identity = mainSessionIdentity("required-commit");
+    const caller = mainSessionIdentity("required-caller");
     await upsertSessionEntryCore(
       { ...identity, storePath },
       { sessionId: identity.sessionId, updatedAt: 1 },
@@ -706,12 +688,9 @@ test("required worker-inference profiles are refused before dispatch", async () 
   const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
   const prepare = createRequiredWorkerSessionPreparation(config.getRuntimeConfig, dispatch);
   const task = vi.fn();
-  await expect(
-    prepare(
-      { agentId: "main", sessionKey: "agent:main:worker-inference", sessionId: "worker-inference" },
-      task,
-    ),
-  ).rejects.toThrow('Required profile "dedicated-native" uses worker-local inference');
+  await expect(prepare(mainSessionIdentity("worker-inference"), task)).rejects.toThrow(
+    'Required profile "dedicated-native" uses worker-local inference',
+  );
   expect(task).not.toHaveBeenCalled();
   expect(dispatch).not.toHaveBeenCalled();
 });
@@ -730,9 +709,9 @@ test("required profiles on a native Windows target are refused before provisioni
     environments: { get: () => undefined, sandboxExecTargetError },
   });
   const task = vi.fn();
-  await expect(
-    prepare({ agentId: "main", sessionKey: "agent:main:windows", sessionId: "windows" }, task),
-  ).rejects.toThrow("targets native Windows");
+  await expect(prepare(mainSessionIdentity("windows"), task)).rejects.toThrow(
+    "targets native Windows",
+  );
   expect(sandboxExecTargetError).toHaveBeenCalledWith("dedicated-windows");
   expect(task).not.toHaveBeenCalled();
   expect(dispatch).not.toHaveBeenCalled();
@@ -744,11 +723,7 @@ test("required preparation asks for the Doctor fix on an unmigrated placement", 
   await config.writeConfigFile({
     cloudWorkers: requiredDevice({ device: "new-node", inference: "gateway" }),
   });
-  const identity = {
-    agentId: "main",
-    sessionKey: "agent:main:required-legacy",
-    sessionId: "required-legacy",
-  };
+  const identity = mainSessionIdentity("required-legacy");
   await upsertSessionEntryCore(
     { ...identity, storePath },
     { sessionId: identity.sessionId, updatedAt: Date.now() },
@@ -782,11 +757,7 @@ test.each([
     await config.writeConfigFile({
       cloudWorkers: requiredDevice({ device: "new-node", inference: "gateway" }),
     });
-    const identity = {
-      agentId: "main",
-      sessionKey: "agent:main:required-retry",
-      sessionId: "required-retry",
-    };
+    const identity = mainSessionIdentity("required-retry");
     await upsertSessionEntryCore(
       { ...identity, storePath },
       { sessionId: identity.sessionId, updatedAt: Date.now() },
@@ -906,11 +877,7 @@ test.each(["failed", "reclaimed"] as const)(
     await config.writeConfigFile({
       cloudWorkers: requiredDevice({ device: "new-node" }),
     });
-    const identity = {
-      agentId: "main",
-      sessionKey: "agent:main:required-recovery",
-      sessionId: "required-recovery",
-    };
+    const identity = mainSessionIdentity("required-recovery");
     await upsertSessionEntryCore(
       { ...identity, storePath },
       { sessionId: identity.sessionId, updatedAt: Date.now() },
@@ -1017,73 +984,3 @@ test.each(["failed", "reclaimed"] as const)(
     expect(placements.get(identity.sessionId)).toEqual(terminal);
   },
 );
-
-test("required persona prepares a fresh scheduled row, validates its newly committed folder, and resumes without replacement", async () => {
-  const { storePath } = await createSessionStoreDir();
-  const config = await getGatewayConfigModule();
-  const deviceId = "a".repeat(64);
-  const profileId = "primary";
-  const workspacePath = "/srv/agents/primary/workspace";
-  const folder = { deviceId, path: workspacePath };
-  await config.writeConfigFile({
-    cloudWorkers: {
-      requiredAgentDevices: { main: { profileId, deviceId, workspacePath } },
-      profiles: {
-        [profileId]: {
-          provider: "device",
-          install: "bundle",
-          settings: { device: deviceId, inference: "gateway" },
-        },
-      },
-    },
-  });
-  const identity = {
-    agentId: "main",
-    sessionKey: "agent:main:cron:persona-fixture:run:2026-12-25",
-    sessionId: "fresh-persona-scheduled",
-  };
-  await upsertSessionEntryCore(
-    { ...identity, storePath },
-    {
-      sessionId: identity.sessionId,
-      updatedAt: Date.now(),
-    },
-  );
-  const active = {
-    ...ACTIVE_PLACEMENT,
-    ...identity,
-    workspaceBaseManifestRef: DEVICE_FOLDER_MANIFEST_REF,
-    remoteWorkspaceDir: workspacePath,
-  };
-  let fresh = true;
-  const ensurePlacement = vi.fn<
-    Parameters<typeof createRequiredPreparation>[0]["dispatch"]["ensurePlacement"]
-  >(async (params) => {
-    if (fresh) {
-      await params.prepareWorkspace(() => true);
-      expect(loadSessionEntry({ ...identity, storePath })?.deviceFolder).toEqual(folder);
-    }
-    expect(params.assertWorkspacePlacement).toBeDefined();
-    expect(() => params.assertWorkspacePlacement!(active)).not.toThrow();
-    expect(() =>
-      params.assertWorkspacePlacement!({ ...active, remoteWorkspaceDir: "/wrong" }),
-    ).toThrow("workspace differs");
-    expect(() =>
-      params.assertWorkspacePlacement!({ ...active, workspaceBaseManifestRef: "managed-worktree" }),
-    ).toThrow("workspace differs");
-    return { assertCurrent: () => params.assertWorkspacePlacement!(active), release() {} };
-  });
-  const prepare = createRequiredPreparation({
-    getConfig: config.getRuntimeConfig,
-    dispatch: { ensurePlacement },
-  });
-  const task = vi.fn(async (assertCurrent) => {
-    assertCurrent();
-  });
-  await expect(prepare(identity, task)).resolves.toBeUndefined();
-  expect(task).toHaveBeenCalledOnce();
-  expect(loadSessionEntry({ ...identity, storePath })?.worktree).toBeUndefined();
-  fresh = false;
-  await expect(prepare(identity, task)).resolves.toBeUndefined();
-  expect(task).toHaveBeenCalledTimes(2);
-});

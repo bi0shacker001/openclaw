@@ -73,6 +73,18 @@ it("omits an empty disabled thinking config for Gemini 2.5 Pro without an output
   ).toBeUndefined();
 });
 
+it.each([{ enabled: false }, { enabled: true, budgetTokens: 0 }])(
+  "keeps the capped Gemini 2.5 Pro minimum budget for %j",
+  (thinking) => {
+    const params = buildParams(
+      { ...model, id: "google/Gemini-2.5-Pro-preview", maxTokens: 8192 },
+      { messages: [] },
+      { maxTokens: 2048, thinking },
+    );
+    expect(params.config?.thinkingConfig?.thinkingBudget).toBe(128);
+  },
+);
+
 it("serializes XHIGH only for Gemini rows that map xhigh to xhigh", () => {
   const thinkingFor = (
     fixture: ReturnType<typeof makeModel>,
@@ -607,6 +619,23 @@ it("restores keyword arguments for execution and encodes them again for signed h
   );
 });
 
+it.each(["claude-test", "gpt-oss-test", "gemini-test"])(
+  "uses the same cross-model ID rule for calls and results on %s",
+  (id) => {
+    const contents = projectGoogleMessages({
+      model: makeModel(id),
+      replay: "managed",
+      requiresToolCallSignature: false,
+      messages: [assistant([call]), result],
+    });
+    expect(contents[0]?.parts?.[0]?.functionCall?.name).toBe(call.name);
+    expect(contents[1]?.parts?.[0]?.functionResponse?.name).toBe(call.name);
+    const expected = id === "gemini-test" ? undefined : call.id;
+    expect(contents[0]?.parts?.[0]?.functionCall?.id).toBe(expected);
+    expect(contents[1]?.parts?.[0]?.functionResponse?.id).toBe(expected);
+  },
+);
+
 it("preserves managed signature ownership with required signatures", () => {
   const args = { first: 1, nested: { alpha: 2, beta: 3 } };
   const reordered = { nested: { beta: 3, alpha: 2 }, first: 1 };
@@ -820,7 +849,8 @@ it("resolves PROVIDER_CONTEXT_HANDOFF for Google Vertex SDK streams when audio i
 });
 
 it("fits Google SDK encoded audio history below 20 MB and refuses oversized current turns", async () => {
-  const { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } = await import("../provider-types.js");
+  const { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT, providerAudioOmissions } =
+    await import("../provider-types.js");
   const { createGoogleGenerateContentStreams } = await import("./google-provider-stream.js");
   const clip = (byte: number, mib: number) => ({
     type: "audio" as const,
@@ -877,6 +907,39 @@ it("fits Google SDK encoded audio history below 20 MB and refuses oversized curr
   expect(sent.contents?.[2]?.parts).toEqual([
     { inlineData: { mimeType: "audio/wav", data: current.data } },
   ]);
+
+  generateContentStream.mockClear();
+  const human = clip(6, 1);
+  const recording = clip(7, 15_000_000 / 1024 / 1024);
+  const release = vi.fn();
+  providerAudioOmissions.set(recording, release);
+  const toolResult = await stream(
+    vertexModel,
+    { messages: [] },
+    {
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: async () => ({
+        messages: [
+          { role: "user" as const, content: [human], timestamp: 1 },
+          {
+            role: "user" as const,
+            synthetic: true as const,
+            readAudio: true as const,
+            content: [recording],
+            timestamp: 2,
+          },
+        ],
+      }),
+    },
+  ).result();
+  expect(toolResult.stopReason).toBe("stop");
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(generateContentStream.mock.calls[0]?.[0]).toMatchObject({
+    contents: [
+      { parts: [{ inlineData: { data: human.data } }] },
+      { parts: [{ text: "(audio omitted: recording history limit reached)" }] },
+    ],
+  });
 
   generateContentStream.mockClear();
   const oversizedResult = await stream(
@@ -1027,4 +1090,114 @@ it("fits Google SDK encoded audio history below 20 MB and refuses oversized curr
   ).result();
   expect(copiedResult.stopReason).toBe("stop");
   expect(generateContentStream.mock.calls.at(-1)?.[0]).toMatchObject({ contents: sent.contents });
+});
+
+it("closes the Google stream iterator without emitting start or text when aborted while opening", async () => {
+  const controller = new AbortController();
+  const returnMock = vi.fn(async () => ({ done: true as const, value: undefined }));
+  const nextMock = vi
+    .fn()
+    .mockResolvedValueOnce({
+      done: false as const,
+      value: response(finished([textPart("should not appear")])),
+    })
+    .mockResolvedValue({ done: true as const, value: undefined });
+
+  const { events, result: message } = await runFixture([], {
+    options: { signal: controller.signal },
+    generateContentStream: async () => {
+      controller.abort();
+      return {
+        [Symbol.asyncIterator]() {
+          return { next: nextMock, return: returnMock };
+        },
+      };
+    },
+  });
+
+  expect(message.stopReason).toBe("aborted");
+  expect(message.content).toEqual([]);
+  expect(events.map((event) => event.type)).toEqual(["error"]);
+  expect(nextMock).not.toHaveBeenCalled();
+  expect(returnMock).toHaveBeenCalledTimes(1);
+});
+
+it("stops processing buffered Google chunks and omits text_end when aborted on start", async () => {
+  const controller = new AbortController();
+  let closed = false;
+  googleSdk.generateContentStream.mockImplementation(async () => ({
+    async *[Symbol.asyncIterator]() {
+      try {
+        yield response(candidate([textPart("hello")]));
+        yield response(finished([textPart(" world")]));
+      } finally {
+        closed = true;
+      }
+    },
+  }));
+
+  const stream = streamGoogle(
+    model,
+    { messages: [] },
+    {
+      apiKey: "test-key",
+      signal: controller.signal,
+    },
+  );
+  const events: AssistantMessageEvent[] = [];
+  for await (const event of stream) {
+    events.push(event);
+    if (event.type === "start") {
+      controller.abort();
+    }
+  }
+  const message = await stream.result();
+
+  expect(message.stopReason).toBe("aborted");
+  expect(message.content).toEqual([]);
+  expect(events.map((event) => event.type)).toEqual(["start", "error"]);
+  expect(closed).toBe(true);
+});
+
+it("stops emitting text_end and drops subsequent buffered chunks when aborted mid-stream", async () => {
+  const controller = new AbortController();
+  let pulled = 0;
+  let closed = false;
+  googleSdk.generateContentStream.mockImplementation(async () => ({
+    async *[Symbol.asyncIterator]() {
+      try {
+        pulled++;
+        yield response(candidate([textPart("hello")]));
+        pulled++;
+        yield response(candidate([textPart(" world")]));
+        pulled++;
+        yield response(finished([textPart(" bye")]));
+      } finally {
+        closed = true;
+      }
+    },
+  }));
+
+  const stream = streamGoogle(
+    model,
+    { messages: [] },
+    {
+      apiKey: "test-key",
+      signal: controller.signal,
+    },
+  );
+  const events: AssistantMessageEvent[] = [];
+  for await (const event of stream) {
+    events.push(event);
+    if (event.type === "text_start") {
+      controller.abort();
+    }
+  }
+  const message = await stream.result();
+
+  expect(message.stopReason).toBe("aborted");
+  expect(message.content).toEqual([textOutput("hello")]);
+  expect(events.some((event) => event.type === "text_end")).toBe(false);
+  expect(pulled).toBeLessThan(3);
+  expect(closed).toBe(true);
 });

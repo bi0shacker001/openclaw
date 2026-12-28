@@ -1,11 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfig } from "../config/config.js";
-import {
-  assertRequiredWorkerMove,
-  resolveRequiredWorkerBinding,
-  resolveRequiredWorkerProfile,
-  RequiredWorkerProfileError,
-} from "../config/required-worker-profile.js";
 import { retainPreparedSessionEntryPredicate } from "../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { readPreparedSessionEntryChange } from "../config/sessions/session-accessor.sqlite-entry-cache-publication.js";
 import { projectSessionEntryPredicateChange } from "../config/sessions/session-accessor.sqlite-sharing-acquisition.js";
@@ -49,7 +43,6 @@ import {
   requiredSandboxDevicePlacementError,
 } from "./worker-environments/placement-destination.js";
 import type { WorkerSessionPlacementIdentity } from "./worker-environments/placement-record.js";
-import { withRequiredDeviceDispatchOwner } from "./worker-environments/required-device-dispatch-scope.js";
 import {
   WorkerPlacementAdmissionTargetError,
   type WorkerPlacementDispatchAdmission,
@@ -497,55 +490,15 @@ export function createGatewayWorkerDispatchAdmission(
                 : identity.target
               : identity;
             const cfg = getRuntimeConfig();
-            const owner = {
-              agentId: identity.agentId,
-              sessionKey: identity.sessionKey,
-              storageOwnerAgentId: source.target.agentId,
-            };
-            const binding = resolveRequiredWorkerBinding(cfg, owner);
-            const required = resolveRequiredWorkerProfile(cfg, owner);
-            if (binding !== undefined && source.target.canonicalKey !== identity.sessionKey) {
-              throw new RequiredWorkerProfileError(
-                "Persona dispatch lost its canonical session owner.",
-              );
-            }
-            const assertCandidateDestination = () => {
-              source.assertCurrent();
-              const current = getRuntimeConfig();
-              const currentBinding = resolveRequiredWorkerBinding(current, owner);
-              if (!isDeepStrictEqual(currentBinding, binding)) {
-                throw new RequiredWorkerProfileError("Persona dispatch binding changed; retry.");
-              }
-              if (!currentBinding) {
-                return;
-              }
-              if (identity.target) {
-                assertRequiredWorkerMove(current, identity.target, owner);
-              } else if (
-                identity.profileId !== currentBinding.profileId ||
-                (identity.deviceId !== undefined && identity.deviceId !== currentBinding.deviceId)
-              ) {
-                throw new RequiredWorkerProfileError(
-                  "Persona dispatch does not match the required profile/device.",
-                );
-              }
-            };
-            if (binding !== undefined) {
-              assertCandidateDestination();
-            }
             const sandboxError = requiredSandboxDevicePlacementError(
               source.entry.sandbox,
               isPairedDeviceDestination(cfg, destination),
-              required,
+              cfg.cloudWorkers?.requiredProfile,
             );
             if (sandboxError) {
               throw new WorkerPlacementAdmissionTargetError(sandboxError);
             }
-            return binding
-              ? withRequiredDeviceDispatchOwner(identity, owner, assertCandidateDestination, () =>
-                  run(source.signal, assertCandidateDestination),
-                )
-              : run(source.signal, source.assertCurrent);
+            return run(source.signal, source.assertCurrent);
           },
         );
       };

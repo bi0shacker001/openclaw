@@ -1,5 +1,4 @@
 import { getRuntimeConfig } from "../config/config.js";
-import { resolveRequiredWorkerProfile } from "../config/required-worker-profile.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import {
   runWorkerPlacementHandoff,
@@ -66,11 +65,7 @@ export function createGatewayWorkerPlacementLocalDispatchBarrier(
         authorize?.();
         if (
           requiredProfile &&
-          (resolveRequiredWorkerProfile(getRuntimeConfig(), {
-            agentId: request.agentId,
-            sessionKey: target.canonicalKey,
-            storageOwnerAgentId: target.agentId,
-          }) !== requiredProfile ||
+          (getRuntimeConfig().cloudWorkers?.requiredProfile !== requiredProfile ||
             params.placements.get(sessionId)?.turnClaim)
         ) {
           throw new WorkerDispatchTargetChangedError(

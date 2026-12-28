@@ -99,11 +99,10 @@ it(
       },
       identityScopes: { "it@cases.example.test": ["operator.admin" as const] },
     } satisfies NonNullable<NonNullable<OpenClawConfig["gateway"]>["auth"]>;
-    const tasks = new Set<string>();
-    const child = "Verify purchase case P-17.";
+    const parentTask = (caseId: string) => `Prepare purchase case ${caseId}.`;
+    const childTask = (caseId: string) => `Verify purchase case ${caseId}.`;
     const errors: unknown[] = [];
-    // A child completion can replay the previous assignment's spawn output during the next case.
-    const receipts = new Map<string, SpawnReceipt>();
+    const receipts = new Map<string, SpawnReceipt | undefined>();
     const provider = productProvider(errors, (raw, response) => {
       const body = JSON.parse(raw) as {
         tools?: { name: string }[];
@@ -116,12 +115,12 @@ it(
           messageId: randomUUID(),
           responseId: randomUUID(),
         });
-      const task = [...tasks].find((candidate) => input.includes(candidate));
-      if ((!task && !input.includes(child)) || input.includes("Generate a concise session title")) {
+      const caseId = /purchase case (P-\d+)\./.exec(input)?.[1];
+      if (!caseId || input.includes("Generate a concise session title")) {
         reply("Purchase case");
         return;
       }
-      const parent = task !== undefined;
+      const parent = input.includes(parentTask(caseId));
       const names = body.tools?.map((t) => t.name) ?? [];
       expect(
         names.filter(
@@ -135,7 +134,7 @@ it(
         expect(names).toContain("write");
         writeToolCall(response, "write", {
           path: parent ? "report.txt" : "verified.txt",
-          content: parent ? "Case P-17" : "Verified P-17",
+          content: parent ? `Case ${caseId}` : `Verified ${caseId}`,
         });
       } else if (writes === 1) {
         writeToolCall(response, "write", { path: canonical, content: "Denied fixture change" });
@@ -145,16 +144,15 @@ it(
         );
         expect(names).toContain("sessions_spawn");
         writeToolCall(response, "sessions_spawn", {
-          task: child,
+          task: childTask(caseId),
           context: "isolated",
           sandbox: "require",
         });
       } else {
         if (parent) {
-          receipts.set(
-            task,
-            expectDefined(findSubagentSpawnReceipt(output), "case child spawn receipt"),
-          );
+          const receipt = findSubagentSpawnReceipt(output);
+          expect(receipt).toBeDefined();
+          receipts.set(caseId, receipt);
         } else {
           expect(JSON.stringify(output)).toMatch(
             /outside|escape|sandbox|denied|not allowed|workspace/i,
@@ -241,15 +239,16 @@ it(
     await expect(worker.request("config.patch", change)).rejects.toThrow(
       /scope|authorized|forbidden/i,
     );
-    for (const client of [worker, itClient]) {
-      const task = `Prepare purchase case P-17. Assignment: ${randomUUID()}`;
-      tasks.add(task);
+    for (const [client, caseId] of [
+      [worker, "P-17"],
+      [itClient, "P-18"],
+    ] as const) {
       const { key } = await client.request<{ key: string }>("sessions.create", {
         agentId: "cases",
       });
       const { runId } = await client.request<{ runId: string }>("chat.send", {
         sessionKey: key,
-        message: task,
+        message: parentTask(caseId),
         idempotencyKey: randomUUID(),
         deliver: false,
       });
@@ -258,15 +257,17 @@ it(
       const terminal = await waitForRun(runId);
       expect(errors).toEqual([]);
       expect(terminal).toMatchObject({ status: "ok" });
-      const accepted = expectDefined(receipts.get(task), "case child spawn receipt");
+      const accepted = expectDefined(receipts.get(caseId), "case child spawn receipt");
       expect(await waitForRun(accepted.runId)).toMatchObject({ status: "ok" });
       const parentDir = workspaces.get(key);
       const childDir = workspaces.get(accepted.childSessionKey);
       expect(parentDir).toBeDefined();
       expect(childDir).toBeDefined();
       expect(childDir).not.toBe(parentDir);
-      expect(await fs.readFile(path.join(parentDir!, "report.txt"), "utf8")).toBe("Case P-17");
-      expect(await fs.readFile(path.join(childDir!, "verified.txt"), "utf8")).toBe("Verified P-17");
+      expect(await fs.readFile(path.join(parentDir!, "report.txt"), "utf8")).toBe(`Case ${caseId}`);
+      expect(await fs.readFile(path.join(childDir!, "verified.txt"), "utf8")).toBe(
+        `Verified ${caseId}`,
+      );
       expect(await snapshot()).toEqual(baseline);
       workspaces.clear();
     }

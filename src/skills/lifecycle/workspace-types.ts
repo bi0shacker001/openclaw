@@ -29,7 +29,6 @@ export type SkillRootInstallFiles = {
   workspaceDir: string;
   slug: string;
   extractedRoot: string;
-  sourceInputPath?: string;
   mode: "install" | "update";
   timeoutMs?: number;
   logger?: ArchiveLogger;
@@ -157,6 +156,7 @@ export type SkillSourceOrigin = {
   source: "path" | "git";
   spec: string;
   slug: string;
+  name?: string;
   installedAt: number;
   git?: {
     url: string;

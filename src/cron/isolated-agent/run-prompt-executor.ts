@@ -14,7 +14,10 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
-import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
+import {
+  keepsLearning,
+  scheduledKnowledgeScribeBindings,
+} from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -26,8 +29,6 @@ import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-p
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
-import { getRuntimeConfig } from "../../config/config.js";
-import { assertRequiredMappedCronJob } from "../../config/required-worker-selection-admission.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
@@ -77,27 +78,17 @@ const cronEmbeddedRuntimeLoader = createLazyImportLoader<CronEmbeddedRuntime>(
 export function createCronPromptExecutor(
   params: Omit<
     CronRunExecutionParams,
-    "commandBody" | "isAborted" | "agentVerboseDefault" | "runStartedAt" | "onPromptCompleted"
+    | "commandBody"
+    | "workspaceNotice"
+    | "isAborted"
+    | "agentVerboseDefault"
+    | "runStartedAt"
+    | "onPromptCompleted"
   > & {
     resolvedVerboseLevel: VerboseLevel;
     onPromptCompleted: (run: CronCompletedPromptRun) => void;
   },
 ) {
-  const assertCronPersonaOwner = () => {
-    assertRequiredMappedCronJob(
-      params.cfgWithAgentDefaults,
-      params.job,
-      params.agentId,
-      params.runSessionKey,
-    );
-    assertRequiredMappedCronJob(
-      getRuntimeConfig(),
-      params.job,
-      params.agentId,
-      params.runSessionKey,
-    );
-  };
-  assertCronPersonaOwner();
   const trigger = params.trigger === "event" ? "event" : "cron";
   const cronFallbacksOverride =
     params.modelFallbacksOverride ??
@@ -166,7 +157,11 @@ export function createCronPromptExecutor(
     })
       ? params.liveSelection
       : undefined;
-  return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
+  return async (
+    promptText: string,
+    runStartedAt: number,
+    workspaceNotice?: string,
+  ): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     let canReusePreparedSession = preparedSessionAvailable;
     preparedSessionAvailable = false;
@@ -302,14 +297,6 @@ export function createCronPromptExecutor(
       sessionOverride: { kind: "preserve" },
       abortSignal: params.abortSignal,
       runCandidate: async (providerOverride, modelOverride, runOptions) => {
-        assertCronPersonaOwner();
-        if (
-          (params.cfgWithAgentDefaults.cloudWorkers?.requiredAgentDevices !== undefined ||
-            getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined) &&
-          runOptions.route.kind === "cli"
-        ) {
-          throw new Error("Scheduled persona jobs cannot use a local CLI runtime.");
-        }
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
@@ -387,6 +374,9 @@ export function createCronPromptExecutor(
             messageActionTurnCapability: cronAdmission.messageActionTurnCapability,
             config: params.cfgWithAgentDefaults,
             prompt: promptText,
+            runtimeContextFragments: workspaceNotice
+              ? [{ kind: "runtime-instruction" as const, text: workspaceNotice }]
+              : undefined,
             inputProvenance: params.inputProvenance,
             finalizePromptForResolvedTools,
             model: modelOverride,
@@ -568,6 +558,7 @@ export function createCronPromptExecutor(
         const { runCronEmbeddedAgent } = await cronEmbeddedRuntimeLoader.load();
         const embeddedRunParams: Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0] = {
           ...buildCommonRunParams(),
+          ...(keepsLearning(job) ? { retryTransientErrors: false } : {}),
           cleanupBundleMcpOnRunEnd: params.usesDetachedRunSession,
           allowGatewaySubagentBinding: true,
           messageTo: params.resolvedDelivery.to,
@@ -620,10 +611,7 @@ export function createCronPromptExecutor(
         return result;
       },
     };
-    const runEntry = () => {
-      assertCronPersonaOwner();
-      return runEmbeddedAgentEntry(entryParams);
-    };
+    const runEntry = () => runEmbeddedAgentEntry(entryParams);
     const fallbackResult = await runEntry()
       .catch((error: unknown) => {
         if (

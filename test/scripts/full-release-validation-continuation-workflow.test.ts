@@ -8,9 +8,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { releaseChildDispatchInputs } from "../../scripts/lib/full-release-child-request.mjs";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import {
+  readWorkflowOutputs,
+  runWorkflowShellScript,
+  writeExecutable,
+} from "./ci-workflow.test-support.js";
 
 const source = readFileSync(".github/workflows/full-release-validation.yml", "utf8");
 const workflow = parse(source) as {
+  env: Record<string, string>;
   jobs: Record<
     string,
     {
@@ -45,8 +51,8 @@ function step(job: string, name: string) {
   return match;
 }
 
-it("binds both release callers to the admitted GitHub-hosted watcher", () => {
-  const revision = "7c2b81b8648c4e02ec43948874c645330c112c9e";
+it("binds both release callers to the admitted managed Boat watcher", () => {
+  const revision = "ec3f0296a7df35dd69c5dd544dcf1ef93a16fe0b";
   expect(workflow.jobs).not.toHaveProperty("boat_release_runners");
   expect(workflow.jobs).not.toHaveProperty("cleanup_boat_release_runners");
   for (const name of ["release_decision", "diagnostic_drain"]) {
@@ -61,8 +67,11 @@ it("binds both release callers to the admitted GitHub-hosted watcher", () => {
       "release_execution_plan",
     ]);
     expect(caller.if).toBe("always()");
-    expect(caller.with?.runner_label).toBe("ubuntu-24.04");
-    expect(caller.secrets).toBeUndefined();
+    expect(caller.with?.runner_label).toBe("boat");
+    expect(caller.secrets).toEqual({
+      BOAT_API_KEY: "${{ secrets.BOAT_API_KEY }}",
+      BOAT_RUNNER_APP_PRIVATE_KEY: "${{ secrets.BOAT_RUNNER_APP_PRIVATE_KEY }}",
+    });
     const admission = caller.with?.source_admitted;
     assert(typeof admission === "string");
     for (const result of ["success", "failure", "cancelled", "skipped"]) {
@@ -77,15 +86,15 @@ it("binds both release callers to the admitted GitHub-hosted watcher", () => {
     );
   }
   const selectedSource = readFileSync(
-    "test/scripts/fixtures/full-release-state-watcher-7c2b81b.yml",
+    "test/scripts/fixtures/full-release-state-watcher-ec3f029.yml",
     "utf8",
   );
   expect(createHash("sha256").update(selectedSource).digest("hex")).toBe(
-    "19fcfe65a663cf9868617709901862a2cb5552b446ccbc6a18db60476eef0782",
+    "e426959d9b6958f066acbe05c7cd76d6689dfbc3d052d9252caceb481f83cb24",
   );
   const selected = parse(selectedSource);
   expect(Object.keys(selected.jobs)).toEqual(["provision", "watch", "startup", "cleanup"]);
-  expect(selected.jobs.watch["runs-on"]).toContain("inputs.runner_label == 'ubuntu-24.04'");
+  expect(selected.jobs.watch["runs-on"]).toContain("vars.BOAT_RELEASE_RUNNER_GROUP");
   expect(selected.jobs.watch["runs-on"]).toContain("needs.provision.outputs.label");
   expect(selected.jobs.watch.needs).toEqual(["provision"]);
   expect(selected.jobs.cleanup.needs).toEqual(["provision", "watch"]);
@@ -171,6 +180,149 @@ it("scans with publisher tooling while the plugin npm preflight child runs", () 
   expect(scan?.at(-1)?.run).toMatch(
     /tsx \.release-tooling\/scripts\/plugin-npm-release-plan\.ts[\s\S]*tsx \.release-tooling\/scripts\/check-plugin-npm-security-scan\.mts \\\n\s+--tooling-root \.release-tooling/u,
   );
+});
+
+describe("plugin npm preflight evidence", () => {
+  function resolveDescriptor(mode: string) {
+    const cwd = tempDirs.make("plugin-npm-evidence-");
+    const output = join(cwd, "output");
+    const target = "a".repeat(40);
+    const parent = "b".repeat(40);
+    const title = `Plugin NPM Artifact Preflight [beta] ${target} (dispatch)`;
+    const run = {
+      repository: { full_name: "owner/repo" },
+      event: "workflow_dispatch",
+      head_branch: "main",
+      head_sha: mode === "mismatch" ? target : parent,
+      display_title: title,
+      run_attempt: 2,
+      status: "completed",
+      conclusion: mode === "failed" ? "failure" : "success",
+    };
+    const artifact = {
+      id: 91,
+      name: `plugin-npm-prepared-${target}-42-2`,
+      digest: "sha256:" + "d".repeat(64),
+      size_in_bytes: 123,
+      expired: false,
+    };
+    writeFileSync(
+      join(cwd, "lookup"),
+      JSON.stringify({ workflow_runs: [{ display_title: title, id: 42 }] }),
+    );
+    writeFileSync(join(cwd, "poll"), JSON.stringify(run));
+    writeFileSync(
+      join(cwd, "list"),
+      JSON.stringify({
+        artifacts: mode === "ambiguous" ? [artifact, { ...artifact, id: 92 }] : [artifact],
+      }),
+    );
+    writeExecutable(join(cwd, "timeout"), [
+      "#!/bin/sh",
+      '[ "$1" -gt 0 ] && [ "$1" -le 8400 ] || exit 2',
+      'if [ "$MODE" = deadline ] && [ -s calls ]; then echo timeout >> calls; exit 124; fi',
+      "shift",
+      'exec "$@"',
+    ]);
+    writeExecutable(join(cwd, "sleep"), ["#!/bin/sh", 'echo "sleep $1" >> calls']);
+    writeExecutable(join(cwd, "gh"), [
+      "#!/bin/sh",
+      '[ "$1" = api ] || exit 2',
+      "shift",
+      'if [ "$1" = -X ] && [ "$2" = GET ]; then shift 2; fi',
+      'case "$*" in',
+      '  "--paginate repos/owner/repo/actions/workflows/plugin-npm-release.yml/runs?event=workflow_dispatch&branch=main&per_page=100") page=lookup ;;',
+      '  "repos/owner/repo/actions/runs/42") page=poll ;;',
+      '  "--paginate repos/owner/repo/actions/runs/42/artifacts?per_page=100") page=list ;;',
+      "  *) exit 2 ;;",
+      "esac",
+      'echo "$page" >> calls',
+      'if [ "$MODE:$page" = denied:poll ]; then echo "HTTP 403" >&2; exit 1; fi',
+      'if [ "$MODE" = outage ] || { [ "$MODE" = recover ] && [ ! -e "$page.seen" ]; }; then',
+      '  touch "$page.seen"',
+      '  echo "incomplete page"',
+      '  if [ "$page" = poll ]; then echo "dial tcp api.github.com:443: i/o timeout" >&2; else echo "HTTP 502" >&2; fi',
+      "  exit 1",
+      "fi",
+      'if [ "$page" = list ]; then echo \'{"artifacts":[]}\'; fi',
+      'cat "$page"',
+    ]);
+    const script = step(
+      "prepare_plugin_npm",
+      "Resolve and seal exact plugin npm artifact descriptor",
+    ).run;
+    assert(typeof script === "string");
+    const result = runWorkflowShellScript(script, {
+      cwd,
+      linuxWorkflow: true,
+      env: {
+        PATH: `${cwd}:${process.env.PATH}`,
+        MODE: mode,
+        GITHUB_OUTPUT: output,
+        GITHUB_RUN_ID: "101",
+        GITHUB_REPOSITORY: "owner/repo",
+        CHILD_WORKFLOW_REF: "main",
+        PARENT_WORKFLOW_SHA: parent,
+        TARGET_SHA: target,
+        NPM_DIST_TAG: "beta",
+        DISPATCH_ID: "dispatch",
+        DISPATCH_RUN_ID: mode === "recover" ? "" : "42",
+        GH_TRANSIENT_SERVER_OR_NETWORK_PATTERN: workflow.env.GH_TRANSIENT_SERVER_OR_NETWORK_PATTERN,
+      },
+    });
+    return {
+      status: result.status,
+      stderr: result.stderr,
+      calls: readFileSync(join(cwd, "calls"), "utf8").trim().split("\n"),
+      outputs: readWorkflowOutputs(output),
+    };
+  }
+
+  it("retries interrupted reads without combining partial pages or dispatching another run", () => {
+    const { status, calls, outputs } = resolveDescriptor("recover");
+    expect(status).toBe(0);
+    expect(calls).toEqual([
+      "lookup",
+      "sleep 10",
+      "lookup",
+      "poll",
+      "sleep 10",
+      "poll",
+      "list",
+      "sleep 10",
+      "list",
+    ]);
+    expect(outputs).toMatchObject({ run_id: "42", run_attempt: "2" });
+    assert(outputs.descriptor_json);
+    expect(JSON.parse(outputs.descriptor_json)).toMatchObject({
+      runId: 42,
+      runAttempt: 2,
+      artifactId: 91,
+    });
+  });
+
+  it("explains a silent artifact read timeout without retrying or sealing a descriptor", () => {
+    const result = resolveDescriptor("deadline");
+    expect(result.status).toBe(124);
+    expect(result.calls).toEqual(["poll", "timeout"]);
+    expect(result.stderr).toContain("artifact list for run 42 exceeded the FRV deadline");
+    expect(result.stderr).toContain("pnpm frv status --run 101 --json");
+    expect(result.stderr).toContain("pnpm frv continue --failed --dry-run --run 101");
+    expect(result.outputs).toEqual({});
+  });
+
+  it.each([
+    ["denied", ["poll"]],
+    ["outage", ["poll", "sleep 10", "poll", "sleep 20", "poll"]],
+    ["mismatch", ["poll"]],
+    ["failed", ["poll"]],
+    ["ambiguous", ["poll", "list"]],
+  ] as const)("refuses %s without sealing a descriptor", (mode, calls) => {
+    const result = resolveDescriptor(mode);
+    expect(result.status).toBeGreaterThan(0);
+    expect(result.calls).toEqual(calls);
+    expect(result.outputs).toEqual({});
+  });
 });
 
 it.each(["beta", "stable", "full"])(

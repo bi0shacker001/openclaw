@@ -1,11 +1,7 @@
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeCloudRepo } from "../../config/cloud-worker-project-profiles.js";
-import type { TrustedSessionOwner } from "../../config/required-agent-device-placement.js";
-import {
-  assertRequiredWorkerSelection,
-  resolveRequiredWorkerProfile,
-} from "../../config/required-worker-profile.js";
+import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeCapabilityProviderId } from "../../plugins/provider-registry-shared.js";
@@ -106,16 +102,14 @@ export function resolveWorkerPlacementDestination(params: {
   deviceId?: string;
   machineClass?: string;
   os?: string;
-  owner?: TrustedSessionOwner;
 }): Result<WorkerPlacementDestination | undefined, string> {
-  let requiredProfile: string | undefined;
   try {
-    assertRequiredWorkerSelection(params.cfg, params, params.owner);
-    requiredProfile = resolveRequiredWorkerProfile(params.cfg, params.owner);
+    assertRequiredWorkerSelection(params.cfg, params);
   } catch (error) {
     return err(error instanceof Error ? error.message : String(error));
   }
-  const profileId = requiredProfile ?? normalizeOptionalString(params.profileId);
+  const profileId =
+    params.cfg.cloudWorkers?.requiredProfile ?? normalizeOptionalString(params.profileId);
   if (profileId) {
     if (!Object.hasOwn(params.cfg.cloudWorkers?.profiles ?? {}, profileId)) {
       return err(`cloud worker profile is not configured: ${profileId}`);

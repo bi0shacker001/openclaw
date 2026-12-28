@@ -15,7 +15,6 @@ import { resolveSessionConfiguredDefault } from "../../agents/session-model-ref.
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { captureRuntimeStateEnvironment } from "../../config/paths.js";
-import { hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { withSessionEntriesFromStoresInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
@@ -229,7 +228,7 @@ export function resolveWorkerPlacementModelRuntime(
   },
 ): string {
   const sessionRuntimeOverride = resolveSessionRuntimeOverrideForProvider(params);
-  if (hasRequiredWorkerPolicy(params.cfg)) {
+  if (params.cfg.cloudWorkers?.requiredProfile) {
     return "openclaw";
   }
   const pinnedHarnessId = resolveSessionPinnedHarnessId(params.entry);

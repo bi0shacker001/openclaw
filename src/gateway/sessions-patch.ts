@@ -47,7 +47,6 @@ import {
   normalizeVerboseLevel,
   resolveThinkingProfile,
 } from "../auto-reply/thinking.js";
-import type { RequiredWorkerSelectionAdmission } from "../config/required-worker-selection-admission.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions.js";
 import {
   buildSessionCreationStamp,
@@ -108,7 +107,6 @@ import { resolveSessionPatchThinkingProfile } from "./sessions-patch-thinking.js
 
 type SessionPatchProjectionParams = {
   cfg: OpenClawConfig;
-  requiredWorkerSelection?: RequiredWorkerSelectionAdmission;
   creation?: { via: SessionCreatedVia; actor?: SessionEntry["createdActor"] };
   existingEntry?: SessionEntry;
   validationSelection?: ReturnType<typeof inheritSessionSelection>;

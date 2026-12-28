@@ -1,5 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { isThinTitleOpening } from "../../../../src/shared/session-title-opening.ts";
 import type { SessionCreateParams } from "../../lib/sessions/create.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import type { DraftSessionCreateSelection } from "./create-params.ts";
@@ -27,18 +28,15 @@ export function buildSelectedSessionCreateParams(
     thinkingLevel: place.modelControl.thinkingLevel,
     fastMode: place.modelControl.fastMode,
     cyberAccessProgram: place.modelControl.accessProgramForSubmission(),
-    projectId: place.requiredPersonaWorkspace ? undefined : selectedDraftProjectId(place),
-    projectGitUrl:
-      place.hostedEnvironment || place.requiredPersonaWorkspace
-        ? undefined
-        : place.browser.remoteProject?.cloneUrl,
+    projectId: selectedDraftProjectId(place),
+    projectGitUrl: place.hostedEnvironment ? undefined : place.browser.remoteProject?.cloneUrl,
     repository: place.remoteRepository,
     deviceFolder: place.deviceFolder,
     worktree: place.worktree,
     worktreeSource: place.freshWorkspace ? "empty" : undefined,
     baseRef: place.baseRef,
     worktreeName: place.worktreeName,
-    cwd: place.hostedEnvironment || place.requiredPersonaWorkspace ? undefined : place.folder,
+    cwd: place.hostedEnvironment ? undefined : place.folder,
     workspace: place.workspacePath(),
   };
   const displayName = normalizeOptionalString(draft.displayName);
@@ -54,7 +52,7 @@ export function buildSelectedSessionCreateParams(
   const thinkingLevel = normalizeOptionalString(draft.thinkingLevel);
   const message = draft.deferInitialTurn ? "" : draft.message;
   const titleSource =
-    draft.deferInitialTurn && draft.visibility !== "incognito"
+    draft.deferInitialTurn && draft.visibility !== "incognito" && !isThinTitleOpening(draft.message)
       ? truncateUtf16Safe(draft.message.trim(), 1_000)
       : undefined;
   const deviceFolder = draft.deviceFolder;

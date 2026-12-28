@@ -9,13 +9,7 @@ import {
   validateSessionsReclaimParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
-import type { TrustedSessionOwner } from "../../config/required-agent-device-placement.js";
-import {
-  assertRequiredWorkerMove,
-  assertRequiredWorkerSelection,
-  resolveRequiredWorkerBinding,
-  resolveRequiredWorkerProfile,
-} from "../../config/required-worker-profile.js";
+import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -81,10 +75,6 @@ async function withWorkerSessionTarget(
     cfg: OpenClawConfig;
     entry: SessionEntry;
     session: { sessionId: string; sessionKey: string; agentId: string };
-    requiredOwner?: TrustedSessionOwner;
-    requiredProfile?: string;
-    requiredDeviceId?: string;
-    assertRequiredPolicyCurrent: () => void;
     dispatchTarget:
       | Extract<ReturnType<typeof resolveWorkerPlacementDestination>, { ok: true }>["value"]
       | undefined;
@@ -113,9 +103,8 @@ async function withWorkerSessionTarget(
     respond(false, undefined, requestedAgent.error);
     return undefined;
   }
-  const mapped = cfg.cloudWorkers?.requiredAgentDevices !== undefined;
   const destination =
-    method === "dispatch" && !mapped
+    method === "dispatch"
       ? resolveWorkerPlacementDestination({
           cfg,
           profileId: params.profileId,
@@ -137,62 +126,11 @@ async function withWorkerSessionTarget(
         respondInvalidWorkerSession(respond, `session not found: ${key}`);
         return;
       }
-      // Selection is a read-only preflight; lower dispatch independently acquires
-      // retained storage authority before any placement mutation. Never use the
-      // request's agentId alone or a compatibility/legacy store as owner proof.
-      const requiredOwner =
-        mapped && target.readSource && !target.legacyKey
-          ? {
-              agentId: target.agentId,
-              sessionKey: target.canonicalKey,
-              storageOwnerAgentId: target.readSource.agentId,
-            }
-          : undefined;
-      let requiredProfile: string | undefined;
-      let selected: ReturnType<typeof resolveWorkerPlacementDestination> = destination;
-      let binding: ReturnType<typeof resolveRequiredWorkerBinding>;
-      try {
-        binding = resolveRequiredWorkerBinding(cfg, requiredOwner);
-        requiredProfile = resolveRequiredWorkerProfile(cfg, requiredOwner);
-        if (method === "dispatch" && mapped) {
-          assertRequiredWorkerSelection(cfg, params, requiredOwner);
-          selected = resolveWorkerPlacementDestination({
-            cfg,
-            profileId: params.profileId,
-            deviceId: params.deviceId,
-            machineClass: params.machineClass,
-            os: params.os,
-            owner: requiredOwner,
-          });
-        }
-      } catch (error) {
-        respondWorkerDispatchError(error, respond);
-        return;
-      }
-      if (!selected.ok) {
-        respondInvalidWorkerSession(respond, selected.error);
-        return;
-      }
-      const assertRequiredPolicyCurrent = () => {
-        const current = context.getRuntimeConfig();
-        const currentBinding = resolveRequiredWorkerBinding(current, requiredOwner);
-        if (
-          currentBinding?.profileId !== binding?.profileId ||
-          currentBinding?.deviceId !== binding?.deviceId ||
-          resolveRequiredWorkerProfile(current, requiredOwner) !== requiredProfile
-        ) {
-          throw new Error("Required worker policy changed during placement selection; retry.");
-        }
-      };
       await consume({
         cfg,
         entry,
         session: { sessionId, sessionKey: target.canonicalKey, agentId: target.agentId },
-        requiredOwner,
-        requiredProfile,
-        requiredDeviceId: binding?.deviceId,
-        assertRequiredPolicyCurrent,
-        dispatchTarget: selected.value,
+        dispatchTarget: destination.value,
         service,
         reader,
       });
@@ -292,18 +230,8 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSessionsDispatchParams, "sessions.dispatch", respond)) {
       return;
     }
-    if (context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined) {
-      respondInvalidWorkerSession(
-        respond,
-        "Manual placement and recovery are unavailable in interactive-only required persona mode.",
-      );
-      return;
-    }
     try {
-      const cfg = context.getRuntimeConfig();
-      if (cfg.cloudWorkers?.requiredAgentDevices === undefined) {
-        assertRequiredWorkerSelection(cfg, params);
-      }
+      assertRequiredWorkerSelection(context.getRuntimeConfig(), params);
     } catch (error) {
       respondWorkerDispatchError(error, respond);
       return;
@@ -312,25 +240,20 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
       const { cfg, entry, session, service: dispatchService } = resolved;
       const { sessionId, sessionKey, agentId } = session;
       const runSetupScript = client?.connect?.scopes?.includes(ADMIN_SCOPE) === true;
-      const assertCloudProfileAllowed = () => {
-        resolved.assertRequiredPolicyCurrent();
-        return assertOperatorCloudProfileDispatchAllowed({
+      const assertCloudProfileAllowed = () =>
+        assertOperatorCloudProfileDispatchAllowed({
           config: context.getRuntimeConfig(),
           client,
-          target:
-            resolved.requiredOwner && resolved.requiredProfile
-              ? { profileId: resolved.requiredProfile }
-              : params,
+          target: params,
           createdActor: entry.createdActor,
           runSetupScript,
         });
-      };
       assertCloudProfileAllowed();
       let { dispatchTarget } = resolved;
       const sandboxError = requiredSandboxDevicePlacementError(
         entry.sandbox,
         params.autoDevice === true || isPairedDeviceDestination(cfg, dispatchTarget),
-        resolved.requiredProfile,
+        cfg.cloudWorkers?.requiredProfile,
       );
       if (sandboxError) {
         respondInvalidWorkerSession(respond, sandboxError);
@@ -338,11 +261,9 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
       }
       if (
         entry.deviceFolder &&
-        (resolved.requiredOwner
-          ? resolved.requiredDeviceId !== entry.deviceFolder.deviceId
-          : params.autoDevice === true ||
-            params.profileId !== undefined ||
-            params.deviceId !== entry.deviceFolder.deviceId)
+        (params.autoDevice === true ||
+          params.profileId !== undefined ||
+          params.deviceId !== entry.deviceFolder.deviceId)
       ) {
         respondInvalidWorkerSession(
           respond,
@@ -352,10 +273,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
       }
       const autoDevice = params.autoDevice === true;
       const canUseProjectProfile =
-        !autoDevice &&
-        !resolved.requiredOwner &&
-        params.profileId === undefined &&
-        params.deviceId === undefined;
+        !autoDevice && params.profileId === undefined && params.deviceId === undefined;
       if (!dispatchTarget && !canUseProjectProfile && !autoDevice) {
         respondInvalidWorkerSession(respond, "worker dispatch target is missing");
         return;
@@ -527,7 +445,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         const projectSandboxError = requiredSandboxDevicePlacementError(
           entry.sandbox,
           isPairedDeviceDestination(cfg, dispatchTarget),
-          resolved.requiredProfile,
+          cfg.cloudWorkers?.requiredProfile,
         );
         if (projectSandboxError) {
           respondInvalidWorkerSession(respond, projectSandboxError);
@@ -603,9 +521,6 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
                 executionMode,
                 runSetupScript,
                 ...candidateTarget,
-                ...(resolved.requiredOwner && resolved.requiredProfile
-                  ? { requiredProfile: resolved.requiredProfile }
-                  : {}),
                 ...(devicePlacement ? { devicePlacement } : {}),
               };
               if (workspace.kind === "repository") {
@@ -678,29 +593,13 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSessionsMoveParams, "sessions.move", respond)) {
       return;
     }
-    if (context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined) {
-      respondInvalidWorkerSession(
-        respond,
-        "Manual placement and recovery are unavailable in interactive-only required persona mode.",
-      );
-      return;
-    }
     return withWorkerSessionTarget("move", params, context, respond, async (resolved) => {
       const { cfg, entry, session, service: placementService } = resolved;
       const { sessionId, sessionKey } = session;
-      if (resolved.requiredOwner) {
-        try {
-          resolved.assertRequiredPolicyCurrent();
-          assertRequiredWorkerMove(cfg, params.target, resolved.requiredOwner);
-        } catch (error) {
-          respondWorkerDispatchError(error, respond);
-          return;
-        }
-      }
       const sandboxError = requiredSandboxDevicePlacementError(
         entry.sandbox,
         params.target.kind !== "gateway" && isPairedDeviceDestination(cfg, params.target),
-        resolved.requiredProfile,
+        cfg.cloudWorkers?.requiredProfile,
       );
       if (sandboxError) {
         respondInvalidWorkerSession(respond, sandboxError);
@@ -760,9 +659,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
                   reason: "move",
                   sessionKey,
                 }),
-              resolved.requiredOwner
-                ? composePlacementAuthorization(authorize, resolved.assertRequiredPolicyCurrent)
-                : authorize,
+              authorize,
             ),
         );
         respond(
@@ -790,23 +687,9 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSessionsReclaimParams, "sessions.reclaim", respond)) {
       return;
     }
-    if (context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined) {
-      respondInvalidWorkerSession(
-        respond,
-        "Manual placement and recovery are unavailable in interactive-only required persona mode.",
-      );
-      return;
-    }
     return withWorkerSessionTarget("reclaim", params, context, respond, async (resolved) => {
       const { entry, session, service: placementService } = resolved;
       const { sessionId, sessionKey } = session;
-      if (resolved.requiredOwner && params.recoverToGateway) {
-        respondInvalidWorkerSession(
-          respond,
-          "Gateway recovery is disabled by required persona placement.",
-        );
-        return;
-      }
       if (entry.deviceFolder && params.recoverToGateway) {
         respondInvalidWorkerSession(
           respond,
@@ -849,6 +732,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
           {
             ...session,
             ...(params.recoverToGateway ? { recoverToGateway: params.recoverToGateway } : {}),
+            ...(params.discardUnsaved ? { discardUnsaved: params.discardUnsaved } : {}),
           },
           sessionMutationAuthorization?.assertCurrent,
         );

@@ -1,8 +1,5 @@
 import type { SessionsPatchParams } from "../../packages/gateway-protocol/src/index.js";
-import {
-  assertRequiredWorkerSelectionWithAdmission,
-  type RequiredWorkerSelectionAdmission,
-} from "../config/required-worker-selection-admission.js";
+import { assertRequiredWorkerSelection } from "../config/required-worker-profile.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -20,14 +17,13 @@ export function validateSessionPatchAdmission(params: {
   cfg: OpenClawConfig;
   storeKey: string;
   patch: SessionsPatchParams;
-  requiredWorkerSelection?: RequiredWorkerSelectionAdmission;
   existingEntry?: SessionEntry;
   deferredSelfSnooze?: ChatRef;
   authorizedAgentHarnessId?: string;
 }): ReturnType<typeof invalid> | undefined {
   const { cfg, storeKey, patch } = params;
   try {
-    assertRequiredWorkerSelectionWithAdmission(cfg, patch, params.requiredWorkerSelection);
+    assertRequiredWorkerSelection(cfg, patch);
   } catch (error) {
     return invalid(error instanceof Error ? error.message : String(error));
   }

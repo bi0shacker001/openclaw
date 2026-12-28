@@ -24,7 +24,6 @@ import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.pa
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { getAdmittedRunSource } from "../admitted-run-context.js";
-import { assertMappedPersonaMachineToolAllowed } from "../gateway-tool-policy.js";
 import { stringEnum } from "../schema/typebox.js";
 import {
   type AnyAgentTool,
@@ -136,7 +135,6 @@ export function createGatewayTool(options?: {
       : "Owner request/operator schedule: update.run, restart, update.cleanup. Cleanup permanently retires eligible rollback copies; dryRun previews.",
     parameters: allowManagementActions ? GatewayToolSchema : GatewayUpdateToolSchema,
     execute: async (_toolCallId, args, signal) => {
-      assertMappedPersonaMachineToolAllowed("gateway", undefined);
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
       if (action === "update.run" || action === "restart" || action === "update.cleanup") {

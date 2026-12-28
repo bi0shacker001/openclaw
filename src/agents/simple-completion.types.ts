@@ -3,7 +3,6 @@ import type { Model } from "../llm/types.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type { ResolvedProviderAuth } from "./model-auth.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.js";
-import type { MappedWorkerInferenceAuthority } from "./required-worker-inference-authority.js";
 import type { SimpleCompletionModelResolver } from "./simple-completion-scope.js";
 
 export type PrepareModelWithCredentialsParams = {
@@ -31,7 +30,7 @@ export type PrepareModelWithCredentialsParams = {
 };
 
 export type PrepareSimpleCompletionModelParams = PrepareModelWithCredentialsParams & {
-  workerInferenceAuthority?: { assertCurrent: () => void; mapped?: MappedWorkerInferenceAuthority };
+  workerInferenceAuthority?: { assertCurrent: () => void };
 };
 
 export type PreparedSimpleCompletionModel =

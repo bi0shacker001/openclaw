@@ -17,7 +17,6 @@ import { resolveSessionCreateInitialTurn } from "./server-methods/session-create
 
 export function validateSessionDeviceFolderSelection(
   params: SessionsCreateParams,
-  options: { allowRequiredInitialText?: boolean } = {},
 ): ErrorShape | undefined {
   if (!params.deviceFolder) {
     return undefined;
@@ -46,10 +45,7 @@ export function validateSessionDeviceFolderSelection(
       "sessions.create deviceFolder requires a device and path",
     );
   }
-  if (
-    resolveSessionCreateInitialTurn(params)?.hasInitialTurn !== false &&
-    (!options.allowRequiredInitialText || Boolean(params.attachments?.length))
-  ) {
+  if (resolveSessionCreateInitialTurn(params)?.hasInitialTurn !== false) {
     return errorShape(
       ErrorCodes.INVALID_REQUEST,
       "sessions.create deviceFolder cannot include an initial turn; dispatch the session with sessions.dispatch, then send the message with sessions.send.",

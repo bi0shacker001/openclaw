@@ -11,7 +11,6 @@ import type { OperatorScope } from "../../gateway/method-scopes.js";
 import { resolveNodePairApprovalScopes } from "../../infra/node-pairing-authz.js";
 import { visibleNodes } from "../../shared/ssh-nodes.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
-import { assertMappedPersonaMachineToolAllowed } from "../gateway-tool-policy.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import {
   optionalFiniteNumberSchema,
@@ -34,7 +33,7 @@ import { callGatewayTool, readGatewayCallOptions, type GatewayCallOptions } from
 import { callNodesToolNodeInvoke, resolveNodesToolInvokeTimeouts } from "./nodes-tool-invoke.js";
 import { executeNodeMediaAction } from "./nodes-tool-media.js";
 import { resolveAgentNodeId, type NodeListNode } from "./nodes-utils.js";
-import { resolveAgentSshNodes } from "./ssh-nodes.js";
+import { describeMissingSshAccess, resolveAgentSshNodes } from "./ssh-nodes.js";
 
 const BLOCKED_INVOKE_COMMANDS = new Set(["system.run", "system.run.prepare"]);
 const MEDIA_INVOKE_ACTIONS = new Map<string, { action: string; pathPolicy?: true }>([
@@ -206,7 +205,6 @@ export function createNodesTool(options?: {
       "Discover command nodes (including SSH) and control paired devices, including computers, phones, watches, dials, relays, and sensors. Use status to find nodes, describe to inspect advertised commands, and invoke for custom device commands. Status includes active-computer presence. Pairing lifecycle (pending/approve/reject), notify, camera_snap/camera_list/camera_clip (with audio), camera_ptz for physical camera pan/tilt/zoom, photos_latest, screen_snapshot, screen_record video, location_get, notifications_list + notifications_action (open/dismiss/reply), device_status/device_info/device_permissions/device_health, executable lookup (which + bins), generic invoke (fs.listDir returns sub-directories only). File transfer is a separate capability.",
     parameters: NodesToolSchema,
     execute: async (_toolCallId, args) => {
-      assertMappedPersonaMachineToolAllowed("nodes", options?.config);
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
       const gatewayOpts = readGatewayCallOptions(params);
@@ -219,9 +217,11 @@ export function createNodesTool(options?: {
               gatewayOpts,
               {},
             );
+            const missingSshAccess = describeMissingSshAccess(options?.config, agentId);
             return jsonResult({
               ...result,
               nodes: visibleNodes(result.nodes, resolveAgentSshNodes(options?.config, agentId)),
+              ...(missingSshAccess ? { sshAccess: missingSshAccess } : {}),
             });
           }
           case "describe": {
@@ -235,7 +235,12 @@ export function createNodesTool(options?: {
               gatewayOpts,
               node,
               resolveAgentSshNodes(options?.config, agentId),
-            );
+            ).catch((err: unknown) => {
+              const missingSshAccess = describeMissingSshAccess(options?.config, agentId);
+              throw missingSshAccess
+                ? new Error(`${formatErrorMessage(err)}. ${missingSshAccess}`, { cause: err })
+                : err;
+            });
             return jsonResult(await callGatewayTool("node.describe", gatewayOpts, { nodeId }));
           }
           case "pending":

@@ -1,10 +1,6 @@
-import { currentRequiredWorkerSessionOwner } from "../../agents/session-placement-admission.js";
 import { getRuntimeConfig } from "../../config/config.js";
-import {
-  resolveRequiredWorkerBinding,
-  resolveRequiredWorkerProfile,
-} from "../../config/required-worker-profile.js";
 import { repositoryChatDispatchCredentialReader } from "../repository-dispatch.js";
+import { DevicePlacementUnavailableError } from "./device-placement-eligibility.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import type { WorkerDevicePlacementRequirementResolver } from "./placement-dispatch-startup.js";
 import type { WorkerSessionPlacementStore } from "./placement-store.js";
@@ -15,6 +11,7 @@ import type {
 } from "./service-contract.js";
 import { resolveWorkerRetryProfile } from "./service-validation.js";
 import { canRedispatchFailedWorkerPlacement } from "./session-placement-lifecycle.js";
+import { WorkerRunnerUnavailableError } from "./tunnel-contract.js";
 
 export function createWorkerPlacementRedispatch(params: {
   placements: Pick<WorkerSessionPlacementStore, "readProjection">;
@@ -54,26 +51,6 @@ export function createWorkerPlacementRedispatch(params: {
     const { profileId, providerId, nodeDeviceId } = previousEnvironment;
     const { sessionId, sessionKey, agentId, executionMode } = placement;
     const identity = { sessionId, sessionKey, agentId, executionMode };
-    const cfg = getRuntimeConfig();
-    if (cfg.cloudWorkers?.requiredAgentDevices !== undefined) {
-      throw new Error(
-        "Persisted worker recovery is not enabled in interactive-only required persona mode; start a new session on the configured device.",
-      );
-    }
-    const owner = currentRequiredWorkerSessionOwner(identity);
-    const binding = resolveRequiredWorkerBinding(cfg, owner);
-    const requiredProfile = resolveRequiredWorkerProfile(cfg, owner);
-    if (
-      binding &&
-      (profileId !== binding.profileId ||
-        providerId !== DEVICE_WORKER_PROVIDER_ID ||
-        nodeDeviceId !== binding.deviceId ||
-        executionMode !== "remote-exec")
-    ) {
-      throw new Error(
-        "Recovered persona placement does not belong to the required device; no fallback.",
-      );
-    }
     let devicePlacement: Awaited<ReturnType<WorkerDevicePlacementRequirementResolver>> | undefined;
     if (nodeDeviceId) {
       if (!params.resolveDevicePlacementRequirement) {
@@ -81,21 +58,10 @@ export function createWorkerPlacementRedispatch(params: {
       }
       devicePlacement = await params.resolveDevicePlacementRequirement(identity);
     }
-    const currentConfig = getRuntimeConfig();
-    const currentBinding = resolveRequiredWorkerBinding(
-      currentConfig,
-      currentRequiredWorkerSessionOwner(identity),
-    );
-    if (
-      currentBinding?.profileId !== binding?.profileId ||
-      currentBinding?.deviceId !== binding?.deviceId
-    ) {
-      throw new Error("Required persona policy changed during redispatch.");
-    }
-    const workers = currentConfig.cloudWorkers;
+    const workers = getRuntimeConfig().cloudWorkers;
     const profileSnapshot = resolveWorkerRetryProfile(previousEnvironment, {
       configured: workers?.profiles?.[profileId],
-      requiredProfile,
+      requiredProfile: workers?.requiredProfile,
       sandboxExec: devicePlacement?.sandboxExec,
     });
     signal?.throwIfAborted();
@@ -110,30 +76,40 @@ export function createWorkerPlacementRedispatch(params: {
         { profileId, providerId, profileSnapshot, executionMode },
         assertCurrent,
       );
-    return await params.dispatch(
-      {
-        ...identity,
-        machineClass,
-        os,
-        readNativeCredential,
-        profileId,
-        ...(requiredProfile ? { requiredProfile } : {}),
-        expectedPlacement: {
-          state: placement.state,
-          generation: placement.generation,
-          environmentId: placement.environmentId,
-          activeOwnerEpoch: placement.activeOwnerEpoch,
+    const requiredProfile = workers?.requiredProfile;
+    return await params
+      .dispatch(
+        {
+          ...identity,
+          machineClass,
+          os,
+          readNativeCredential,
+          profileId,
+          ...(requiredProfile ? { requiredProfile } : {}),
+          expectedPlacement: {
+            state: placement.state,
+            generation: placement.generation,
+            environmentId: placement.environmentId,
+            activeOwnerEpoch: placement.activeOwnerEpoch,
+          },
+          ...(devicePlacement ? { devicePlacement } : {}),
+          ...(providerId === DEVICE_WORKER_PROVIDER_ID && nodeDeviceId
+            ? { deviceId: nodeDeviceId }
+            : {}),
+          inheritedProfile: { providerId, profileSnapshot },
+          reusePreparedSetup: true,
         },
-        ...(devicePlacement ? { devicePlacement } : {}),
-        ...(providerId === DEVICE_WORKER_PROVIDER_ID && nodeDeviceId
-          ? { deviceId: nodeDeviceId }
-          : {}),
-        inheritedProfile: { providerId, profileSnapshot },
-        reusePreparedSetup: true,
-      },
-      undefined,
-      assertCurrent,
-      signal,
-    );
+        undefined,
+        assertCurrent,
+        signal,
+      )
+      .catch((error: unknown) => {
+        if (!(error instanceof DevicePlacementUnavailableError && error.offline)) {
+          throw error;
+        }
+        const unavailable = new WorkerRunnerUnavailableError();
+        unavailable.providerDispatchStarted = false;
+        throw unavailable;
+      });
   };
 }

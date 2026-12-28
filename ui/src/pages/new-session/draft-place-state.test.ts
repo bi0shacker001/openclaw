@@ -52,7 +52,7 @@ const repositoryReady = (state: Place, kind = "git") =>
 const emptyWorkspace = {
   agentId: "main",
   message: "",
-  titleSource: "Start empty",
+  titleSource: "Start an empty workspace",
   worktree: true,
   worktreeSource: "empty",
 };
@@ -409,7 +409,7 @@ describe("DraftPlaceState repository selection", () => {
       });
       if (!explicitFolder) {
         expect(state.placementPreferenceReady).toBe(true);
-        expect(createParams(state, "Start empty")).toEqual(emptyWorkspace);
+        expect(createParams(state, "Start an empty workspace")).toEqual(emptyWorkspace);
       }
       discovery.resolve({
         repositoryStatus: explicitFolder ? "not_git" : "git",
@@ -421,9 +421,11 @@ describe("DraftPlaceState repository selection", () => {
       if (explicitFolder) {
         state.selectNewWorkspace();
         expect(state.freshWorkspace).toBe(true);
-        expect(createParams(state, "Start empty")).toEqual(emptyWorkspace);
+        expect(createParams(state, "Start an empty workspace")).toEqual(emptyWorkspace);
       } else {
-        expect(createParams(state, "Start empty")).not.toHaveProperty("worktreeBaseRef");
+        expect(createParams(state, "Start an empty workspace")).not.toHaveProperty(
+          "worktreeBaseRef",
+        );
       }
     },
   );
@@ -473,7 +475,7 @@ describe("DraftPlaceState repository selection", () => {
       expect(state).toMatchObject({ freshWorkspace: true, placementPreferenceReady: true });
       discovery.resolve(GIT);
       await repositoryReady(state);
-      expect(createParams(state, "Start empty")).toEqual(emptyWorkspace);
+      expect(createParams(state, "Start an empty workspace")).toEqual(emptyWorkspace);
     },
   );
 
@@ -949,43 +951,5 @@ describe("device folder selection", () => {
     expect(f.state.deviceFolder).toEqual({ deviceId: "desktop", path: "/srv/project" });
     f.state.selectNewWorkspace();
     expect(f.state).toMatchObject({ deviceFolder: undefined, freshWorkspace: true });
-  });
-});
-
-describe("required persistent persona workspace", () => {
-  it("starts a normal persona conversation without an empty checkout or remembered host path", () => {
-    const fixture = createRepositoryFixture();
-    Object.defineProperties(fixture.gateway, {
-      mappedPlacement: { value: true },
-      requiredProfile: { value: "primary" },
-      requiredPersistentWorkspace: { value: true },
-    });
-    fixture.readPreference.mockReturnValue({
-      workspace: "/old/gateway",
-      folder: "/old/other",
-      worktree: true,
-    });
-    try {
-      fixture.state.adoptAgentDefaults();
-      expect(fixture.state.requiredPersonaWorkspace).toBe(true);
-      expect(fixture.state.freshWorkspace).toBe(false);
-      expect(fixture.state.worktree).toBe(false);
-      expect(fixture.state.folderSubmissionBlocked()).toBe(false);
-      const request = createParams(fixture.state, "Hello");
-      expect(request).toMatchObject({ agentId: "main", message: "", titleSource: "Hello" });
-      for (const key of [
-        "cwd",
-        "projectId",
-        "projectGitUrl",
-        "repository",
-        "worktree",
-        "worktreeSource",
-      ]) {
-        expect(request).not.toHaveProperty(key);
-      }
-    } finally {
-      fixture.state.modelControl.reset();
-      fixture.browser.disconnect();
-    }
   });
 });
