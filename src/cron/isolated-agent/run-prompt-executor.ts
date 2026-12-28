@@ -1,5 +1,3 @@
-import { getRuntimeConfig } from "../../config/config.js";
-import { assertRequiredMappedCronJob } from "../../config/required-worker-selection-admission.js";
 import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
@@ -28,6 +26,8 @@ import { resolveScheduledToolCallerContext } from "../../agents/scheduled-tool-p
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveDeferredLifecycleTerminal } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { VerboseLevel } from "../../auto-reply/thinking.js";
+import { getRuntimeConfig } from "../../config/config.js";
+import { assertRequiredMappedCronJob } from "../../config/required-worker-selection-admission.js";
 import { hasCliSessionReuseMetadata } from "../../config/sessions/cli-session-binding.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { runOutsidePluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
@@ -84,8 +84,18 @@ export function createCronPromptExecutor(
   },
 ) {
   const assertCronPersonaOwner = () => {
-    assertRequiredMappedCronJob(params.cfgWithAgentDefaults, params.job, params.agentId, params.runSessionKey);
-    assertRequiredMappedCronJob(getRuntimeConfig(), params.job, params.agentId, params.runSessionKey);
+    assertRequiredMappedCronJob(
+      params.cfgWithAgentDefaults,
+      params.job,
+      params.agentId,
+      params.runSessionKey,
+    );
+    assertRequiredMappedCronJob(
+      getRuntimeConfig(),
+      params.job,
+      params.agentId,
+      params.runSessionKey,
+    );
   };
   assertCronPersonaOwner();
   const trigger = params.trigger === "event" ? "event" : "cron";
@@ -293,8 +303,11 @@ export function createCronPromptExecutor(
       abortSignal: params.abortSignal,
       runCandidate: async (providerOverride, modelOverride, runOptions) => {
         assertCronPersonaOwner();
-        if ((params.cfgWithAgentDefaults.cloudWorkers?.requiredAgentDevices !== undefined ||
-            getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined) && runOptions.route.kind === "cli") {
+        if (
+          (params.cfgWithAgentDefaults.cloudWorkers?.requiredAgentDevices !== undefined ||
+            getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined) &&
+          runOptions.route.kind === "cli"
+        ) {
           throw new Error("Scheduled persona jobs cannot use a local CLI runtime.");
         }
         currentContextSnapshot = undefined;

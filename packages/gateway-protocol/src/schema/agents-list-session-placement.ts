@@ -6,7 +6,9 @@ import { NonEmptyString } from "./primitives.js";
 const RequiredWorkerProfileProjectionSchema = closedObject({
   id: NonEmptyString,
   providerId: Type.Optional(NonEmptyString),
-  executionModes: Type.Optional(Type.Array(Type.Union([Type.Literal("worker-turn"), Type.Literal("remote-exec")]))),
+  executionModes: Type.Optional(
+    Type.Array(Type.Union([Type.Literal("worker-turn"), Type.Literal("remote-exec")])),
+  ),
   inference: Type.Optional(Type.Literal("worker")),
   persistentWorkspace: Type.Optional(Type.Literal(true)),
 });

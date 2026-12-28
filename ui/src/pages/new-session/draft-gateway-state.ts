@@ -54,7 +54,10 @@ export class DraftGatewayState {
         runtimeId,
         agentId: this.read().agentId,
         isAdmin,
-        skip: Boolean(policy?.requiredProfile) || policy?.requiredAgentProfiles !== undefined || !canWrite,
+        skip:
+          Boolean(policy?.requiredProfile) ||
+          policy?.requiredAgentProfiles !== undefined ||
+          !canWrite,
       };
     },
     () => this.callbacks.changed(),

@@ -411,6 +411,23 @@ function trackActiveAcpTurn(sessionKey: string, ownerSessionKey: string) {
 }
 
 describe("spawnAcpDirect", () => {
+  it("fails closed before ACP effects for a mapped persona", async () => {
+    hoisted.state.cfg.cloudWorkers = {
+      profiles: {
+        required: { provider: "device", install: "bundle", settings: { device: "b".repeat(64) } },
+      },
+      requiredAgentDevices: { main: { profileId: "required", deviceId: "b".repeat(64) } },
+    };
+    const result = await spawn({ mode: "run" });
+    expect(result).toMatchObject({
+      status: "forbidden",
+      error: expect.stringContaining("persona session-device admission"),
+    });
+    expect(hoisted.upsertSessionEntryMock).not.toHaveBeenCalled();
+    expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+    expectGatewayMethodNotCalled("agent");
+  });
+
   it.each([
     { requested: "reviewer", allowed: ["main"], owner: "reviewer", denied: true },
     { requested: undefined, allowed: ["main"], owner: "reviewer", denied: true },

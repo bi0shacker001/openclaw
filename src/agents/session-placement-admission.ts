@@ -1,7 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { getRuntimeConfig } from "../config/config.js";
 import type { TrustedSessionOwner } from "../config/required-agent-device-placement.js";
-import { assertRequiredWorkerLocalExecution, hasRequiredWorkerPolicy } from "../config/required-worker-profile.js";
+import {
+  assertRequiredWorkerLocalExecution,
+  hasRequiredWorkerPolicy,
+} from "../config/required-worker-profile.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
 import {
@@ -138,12 +141,22 @@ export function captureRequiredWorkerSessionOwner(
   identity: Omit<LocalTurnPlacementClaim, "runId">,
 ): () => TrustedSessionOwner | undefined {
   const scope = requiredPlacementScope.getStore();
-  if (!scope?.active || scope.identity.sessionId !== identity.sessionId ||
-      scope.identity.sessionKey !== identity.sessionKey || scope.identity.agentId !== identity.agentId ||
-      state.provider !== scope.provider || !scope.identity.agentId || !scope.identity.sessionKey) {
+  if (
+    !scope?.active ||
+    scope.identity.sessionId !== identity.sessionId ||
+    scope.identity.sessionKey !== identity.sessionKey ||
+    scope.identity.agentId !== identity.agentId ||
+    state.provider !== scope.provider ||
+    !scope.identity.agentId ||
+    !scope.identity.sessionKey
+  ) {
     return () => undefined;
   }
-  const owner = {agentId: scope.identity.agentId, sessionKey: scope.identity.sessionKey, storageOwnerAgentId: scope.identity.agentId};
+  const owner = {
+    agentId: scope.identity.agentId,
+    sessionKey: scope.identity.sessionKey,
+    storageOwnerAgentId: scope.identity.agentId,
+  };
   return () => {
     if (!scope.active || state.provider !== scope.provider) {
       throw createAbortError("Required persona session owner was released");
@@ -210,7 +223,8 @@ export async function withRequiredSessionPlacement<T>(
     inherited.assertPlacementCurrent();
     return await task();
   }
-  const required = hasRequiredWorkerPolicy(getRuntimeConfig()) || hasRequiredWorkerPolicy(options.config ?? {});
+  const required =
+    hasRequiredWorkerPolicy(getRuntimeConfig()) || hasRequiredWorkerPolicy(options.config ?? {});
   if (!required) {
     return await task();
   }

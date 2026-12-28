@@ -1,4 +1,3 @@
-import { hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import { isDeepStrictEqual } from "node:util";
 import { ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -10,6 +9,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation.js";
 import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
+import { hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
@@ -316,9 +316,7 @@ export function prepareSessionWorkspace(params: {
             );
           }
         : undefined,
-    onPromptReady: hasRequiredWorkerPolicy(session.cfg)
-      ? undefined
-      : () => promptReady.resolve(),
+    onPromptReady: hasRequiredWorkerPolicy(session.cfg) ? undefined : () => promptReady.resolve(),
   });
   const ready = preparation
     .then(async () => {

@@ -66,7 +66,11 @@ export function createGatewayWorkerPlacementLocalDispatchBarrier(
         authorize?.();
         if (
           requiredProfile &&
-          (resolveRequiredWorkerProfile(getRuntimeConfig(), { agentId: request.agentId, sessionKey: target.canonicalKey, storageOwnerAgentId: target.agentId }) !== requiredProfile ||
+          (resolveRequiredWorkerProfile(getRuntimeConfig(), {
+            agentId: request.agentId,
+            sessionKey: target.canonicalKey,
+            storageOwnerAgentId: target.agentId,
+          }) !== requiredProfile ||
             params.placements.get(sessionId)?.turnClaim)
         ) {
           throw new WorkerDispatchTargetChangedError(

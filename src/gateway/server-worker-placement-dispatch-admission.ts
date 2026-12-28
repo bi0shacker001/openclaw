@@ -48,8 +48,8 @@ import {
   isPairedDeviceDestination,
   requiredSandboxDevicePlacementError,
 } from "./worker-environments/placement-destination.js";
-import { withRequiredDeviceDispatchOwner } from "./worker-environments/required-device-dispatch-scope.js";
 import type { WorkerSessionPlacementIdentity } from "./worker-environments/placement-record.js";
+import { withRequiredDeviceDispatchOwner } from "./worker-environments/required-device-dispatch-scope.js";
 import {
   WorkerPlacementAdmissionTargetError,
   type WorkerPlacementDispatchAdmission,
@@ -505,7 +505,9 @@ export function createGatewayWorkerDispatchAdmission(
             const binding = resolveRequiredWorkerBinding(cfg, owner);
             const required = resolveRequiredWorkerProfile(cfg, owner);
             if (binding !== undefined && source.target.canonicalKey !== identity.sessionKey) {
-              throw new RequiredWorkerProfileError("Persona dispatch lost its canonical session owner.");
+              throw new RequiredWorkerProfileError(
+                "Persona dispatch lost its canonical session owner.",
+              );
             }
             const assertCandidateDestination = () => {
               source.assertCurrent();
@@ -523,7 +525,9 @@ export function createGatewayWorkerDispatchAdmission(
                 identity.profileId !== currentBinding.profileId ||
                 (identity.deviceId !== undefined && identity.deviceId !== currentBinding.deviceId)
               ) {
-                throw new RequiredWorkerProfileError("Persona dispatch does not match the required profile/device.");
+                throw new RequiredWorkerProfileError(
+                  "Persona dispatch does not match the required profile/device.",
+                );
               }
             };
             if (binding !== undefined) {

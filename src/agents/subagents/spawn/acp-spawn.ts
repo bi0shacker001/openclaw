@@ -166,7 +166,11 @@ export async function spawnAcpDirect(
   }
   const cfg = getRuntimeConfig();
   if (cfg.cloudWorkers?.requiredAgentDevices !== undefined) {
-    return buildAcpSpawnError("runtime_policy", "ACP has no mandatory persona session-device admission yet.", "forbidden");
+    return buildAcpSpawnError(
+      "runtime_policy",
+      "ACP has no mandatory persona session-device admission yet.",
+      "forbidden",
+    );
   }
   const { creatorProfileId, operatorAuthority } = captureSubagentSpawnGatewayContext();
   const runTimeoutSeconds = resolveConfiguredSubagentRunTimeoutSeconds({

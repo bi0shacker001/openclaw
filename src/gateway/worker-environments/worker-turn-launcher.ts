@@ -1,6 +1,9 @@
 import { readRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { assertParticipationWorkerExecution } from "../../agents/participation-ceiling.js";
-import { captureRequiredWorkerSessionOwner, withRequiredSessionPlacement } from "../../agents/session-placement-admission.js";
+import {
+  captureRequiredWorkerSessionOwner,
+  withRequiredSessionPlacement,
+} from "../../agents/session-placement-admission.js";
 import type {
   PreparedSessionPlacementSandbox,
   SessionPlacementAdmissionProvider,

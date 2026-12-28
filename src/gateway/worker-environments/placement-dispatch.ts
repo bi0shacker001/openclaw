@@ -1,6 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfig } from "../../config/config.js";
-import { captureRequiredDeviceDispatchOwner } from "./required-device-dispatch-scope.js";
 import {
   assertRequiredWorkerDispatch,
   hasRequiredWorkerPolicy,
@@ -49,6 +48,7 @@ import {
   matchesWorkerPlacementTarget,
   type WorkerPlacementCancellationTarget,
 } from "./placement-target.js";
+import { captureRequiredDeviceDispatchOwner } from "./required-device-dispatch-scope.js";
 import type {
   WorkerPlacementDispatchRequest,
   WorkerPlacementAuthorization,

@@ -1,5 +1,8 @@
 import type { SessionsPatchParams } from "../../packages/gateway-protocol/src/index.js";
-import { assertRequiredWorkerSelectionWithAdmission, type RequiredWorkerSelectionAdmission } from "../config/required-worker-selection-admission.js";
+import {
+  assertRequiredWorkerSelectionWithAdmission,
+  type RequiredWorkerSelectionAdmission,
+} from "../config/required-worker-selection-admission.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {

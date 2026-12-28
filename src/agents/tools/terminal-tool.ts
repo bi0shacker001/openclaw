@@ -22,6 +22,7 @@ import {
   type ExecPolicyOverrides,
   type ExecSessionDefaults,
 } from "../exec-defaults.js";
+import { assertMappedPersonaMachineToolAllowed } from "../gateway-tool-policy.js";
 import type { AnyAgentTool } from "./common.js";
 import {
   jsonResult,
@@ -128,6 +129,7 @@ export function createTerminalTool(opts: TerminalToolOptions = {}): AnyAgentTool
     parameters: TerminalToolSchema,
     outputSchema: TerminalToolOutputSchema,
     execute: async (toolCallId, rawArgs, signal) => {
+      assertMappedPersonaMachineToolAllowed("terminal", opts.config);
       const params = rawArgs as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
       if (!ACTIONS.some((candidate) => candidate === action)) {

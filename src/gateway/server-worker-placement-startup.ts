@@ -46,7 +46,6 @@ import {
 import { recoverGatewayWorkerPlacementWorkspaces } from "./server-worker-placement-workspace-recovery.js";
 import { createRepositoryGatewayMovePreparation } from "./session-repository-materialization.js";
 import { createDevicePlacementAuthority } from "./worker-environments/device-placement-eligibility.js";
-import { captureRequiredDeviceTransportProof } from "./worker-environments/required-device-transport.js";
 import { getNodeBundleTunnelDeviceId } from "./worker-environments/node-carrier-binding.js";
 import {
   createNodeWorkspaceRetainCoordinator,
@@ -67,6 +66,7 @@ import type { WorkerSessionPlacementStore } from "./worker-environments/placemen
 import { findPendingWorkerWorkspaceResult } from "./worker-environments/placement-workspace-result.js";
 import { refreshRepositoryRefs } from "./worker-environments/repository-ref-refresh.js";
 import { createRepositoryWorkspaceMutationService } from "./worker-environments/repository-workspace-mutation.js";
+import { captureRequiredDeviceTransportProof } from "./worker-environments/required-device-transport.js";
 import type { WorkerEnvironmentService } from "./worker-environments/service.js";
 import { createWorkerPlacementRedispatch } from "./worker-environments/worker-placement-redispatch.js";
 import type { WorkerTurnPartialIdentity } from "./worker-environments/worker-turn-failure.js";
@@ -373,7 +373,8 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
       return await captureRequiredDeviceTransportProof({
         requiredDeviceId,
         getCurrentNode: (deviceId) => transport.getCurrentNode(deviceId),
-        isCurrent: (proof) => nodeWorkerSupervisorTransport === transport && transport.isCurrent(proof),
+        isCurrent: (proof) =>
+          nodeWorkerSupervisorTransport === transport && transport.isCurrent(proof),
       });
     },
     environments: params.environments,

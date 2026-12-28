@@ -1,29 +1,58 @@
 import { describe, expect, it } from "vitest";
 import { captureRequiredDeviceTransportProof } from "./required-device-transport.js";
 
-const first = { nodeId: "a".repeat(64), connId: "first", pairingIdentity: "key-a", pairingGeneration: "1" };
-const second = { nodeId: "b".repeat(64), connId: "second", pairingIdentity: "key-b", pairingGeneration: "1" };
+const first = {
+  nodeId: "a".repeat(64),
+  connId: "first",
+  pairingIdentity: "key-a",
+  pairingGeneration: "1",
+};
+const second = {
+  nodeId: "b".repeat(64),
+  connId: "second",
+  pairingIdentity: "key-b",
+  pairingGeneration: "1",
+};
 
 describe("required persona live signed transport", () => {
   it("independently retains two exact paired node connections", async () => {
-    const current = new Map([[first.nodeId, first], [second.nodeId, second]]);
-    const capture = (requiredDeviceId: string) => captureRequiredDeviceTransportProof({
-      requiredDeviceId,
-      getCurrentNode: async (id) => current.get(id),
-      isCurrent: (proof) => JSON.stringify(current.get(proof.nodeId)) === JSON.stringify(proof),
-    });
-    const a = await capture(first.nodeId), b = await capture(second.nodeId);
-    expect(a).not.toThrow(); expect(b).not.toThrow();
+    const current = new Map([
+      [first.nodeId, first],
+      [second.nodeId, second],
+    ]);
+    const capture = (requiredDeviceId: string) =>
+      captureRequiredDeviceTransportProof({
+        requiredDeviceId,
+        getCurrentNode: async (id) => current.get(id),
+        isCurrent: (proof) => JSON.stringify(current.get(proof.nodeId)) === JSON.stringify(proof),
+      });
+    const a = await capture(first.nodeId),
+      b = await capture(second.nodeId);
+    expect(a).not.toThrow();
+    expect(b).not.toThrow();
     current.set(first.nodeId, { ...first, connId: "replacement" });
-    expect(a).toThrow(/replaced/); expect(b).not.toThrow();
+    expect(a).toThrow(/replaced/);
+    expect(b).not.toThrow();
     current.set(second.nodeId, { ...second, pairingGeneration: "2" });
     expect(b).toThrow(/replaced/);
   });
   it("denies an alternate device, unavailable device or stale proof", async () => {
     for (const proof of [second, undefined, { ...first, pairingIdentity: "" }]) {
-      await expect(captureRequiredDeviceTransportProof({ requiredDeviceId: first.nodeId, getCurrentNode: async () => proof, isCurrent: () => true })).rejects.toThrow(/signed transport/);
+      await expect(
+        captureRequiredDeviceTransportProof({
+          requiredDeviceId: first.nodeId,
+          getCurrentNode: async () => proof,
+          isCurrent: () => true,
+        }),
+      ).rejects.toThrow(/signed transport/);
     }
-    await expect(captureRequiredDeviceTransportProof({ requiredDeviceId: first.nodeId, getCurrentNode: async () => first, isCurrent: () => false })).rejects.toThrow(/replaced/);
+    await expect(
+      captureRequiredDeviceTransportProof({
+        requiredDeviceId: first.nodeId,
+        getCurrentNode: async () => first,
+        isCurrent: () => false,
+      }),
+    ).rejects.toThrow(/replaced/);
   });
 });
 
@@ -39,14 +68,25 @@ describe("required persona dispatch authority across independent transport callb
     let sourceCurrent = true;
     let assertion: ReturnType<typeof captureRequiredDeviceDispatchOwner> | undefined;
     let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    const running = withRequiredDeviceDispatchOwner(identity, owner, () => {
-      if (!sourceCurrent) throw new Error("source changed");
-    }, async () => {
-      assertion = captureRequiredDeviceDispatchOwner(identity);
-      expect(captureRequiredDeviceDispatchOwner({ ...identity, sessionId: "session-b" })()).toBeUndefined();
-      await gate;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
     });
+    const running = withRequiredDeviceDispatchOwner(
+      identity,
+      owner,
+      () => {
+        if (!sourceCurrent) {
+          throw new Error("source changed");
+        }
+      },
+      async () => {
+        assertion = captureRequiredDeviceDispatchOwner(identity);
+        expect(
+          captureRequiredDeviceDispatchOwner({ ...identity, sessionId: "session-b" })(),
+        ).toBeUndefined();
+        await gate;
+      },
+    );
     try {
       expect(captureRequiredDeviceDispatchOwner(identity)()).toBeUndefined();
       expect(assertion?.()).toEqual(owner);

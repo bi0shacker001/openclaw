@@ -313,7 +313,12 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
     // Ask OpenClaw has no canonical configured persona session owner. Until
     // separately integrated, never run it locally or on a different persona.
     if (context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined) {
-      reject(errorShape(ErrorCodes.UNAVAILABLE, "Ask OpenClaw is unavailable under required persona device placement."));
+      reject(
+        errorShape(
+          ErrorCodes.UNAVAILABLE,
+          "Ask OpenClaw is unavailable under required persona device placement.",
+        ),
+      );
       return;
     }
     const inputError = getSystemAgentChatInputError(params);

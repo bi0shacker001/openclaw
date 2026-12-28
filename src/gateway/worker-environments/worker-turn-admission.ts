@@ -4,10 +4,7 @@ import type {
   SessionPlacementAdmissionProvider,
   SessionPlacementTurnParams,
 } from "../../agents/session-placement-admission.js";
-import {
-  captureRequiredWorkerSessionOwner,
-  currentRequiredWorkerSessionOwner,
-} from "../../agents/session-placement-admission.js";
+import { captureRequiredWorkerSessionOwner } from "../../agents/session-placement-admission.js";
 import type {
   LocalTurnPlacementClaim,
   RequiredSessionPlacementAdmission,
@@ -35,9 +32,9 @@ import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admissi
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
-import { assertMigratedPlacement } from "./placement-migration-guard.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import { workerInferencePlacement } from "./inference-placement.js";
+import { assertMigratedPlacement } from "./placement-migration-guard.js";
 import { placementTurnOwner } from "./placement-record.js";
 import type {
   WorkerSessionPlacementRecord,

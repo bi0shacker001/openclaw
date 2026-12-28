@@ -1,18 +1,17 @@
-import { captureRequiredWorkerSessionOwner } from "../../agents/session-placement-admission.js";
-import { getRuntimeConfig } from "../../config/config.js";
-import { resolveRequiredWorkerBinding } from "../../config/required-worker-profile.js";
-import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
-import { workerInferencePlacement } from "./inference-placement.js";
-import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
-import { isExactAttachedEnvironment } from "./placement-target.js";
 import type { SandboxContext } from "../../agents/sandbox/types.js";
+import { captureRequiredWorkerSessionOwner } from "../../agents/session-placement-admission.js";
 import type {
   PreparedSessionPlacementSandbox,
   SessionPlacementSandboxParams,
 } from "../../agents/session-placement-admission.js";
+import { getRuntimeConfig } from "../../config/config.js";
+import { resolveRequiredWorkerBinding } from "../../config/required-worker-profile.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
+import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
+import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
+import { workerInferencePlacement } from "./inference-placement.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
-import { assertWorkerSandboxEnvironment } from "./placement-target.js";
+import { assertWorkerSandboxEnvironment, isExactAttachedEnvironment } from "./placement-target.js";
 import type { WorkerTurnLauncherOptions } from "./worker-turn-launcher.types.js";
 
 const loadPlacementSandbox = createLazyRuntimeModule(() => import("./placement-sandbox.js"));
@@ -29,7 +28,10 @@ export function isActiveSandboxPlacementForSession(
 }
 
 export async function prepareWorkerTurnSandbox(
-  options: Pick<WorkerTurnLauncherOptions, "placements" | "environments" | "resolveWorkspace" | "captureRequiredDeviceTransport">,
+  options: Pick<
+    WorkerTurnLauncherOptions,
+    "placements" | "environments" | "resolveWorkspace" | "captureRequiredDeviceTransport"
+  >,
   params: SessionPlacementSandboxParams,
 ): Promise<PreparedSessionPlacementSandbox> {
   using cleanup = new DisposableStack();
@@ -44,10 +46,13 @@ export async function prepareWorkerTurnSandbox(
   };
   const placement = prepared.placement;
   const config = getRuntimeConfig();
-  const mapped = config.cloudWorkers?.requiredAgentDevices !== undefined ||
+  const mapped =
+    config.cloudWorkers?.requiredAgentDevices !== undefined ||
     params.config?.cloudWorkers?.requiredAgentDevices !== undefined;
   if (!isActiveSandboxPlacementForSession(placement, params)) {
-    if (mapped) throw new Error("Required persona sandbox has no current placement");
+    if (mapped) {
+      throw new Error("Required persona sandbox has no current placement");
+    }
     return retain(null);
   }
   const assertOwner = captureRequiredWorkerSessionOwner(params);
@@ -62,21 +67,28 @@ export async function prepareWorkerTurnSandbox(
     prepared.assertCurrent();
     const cfg = getRuntimeConfig();
     if (!originalBinding) {
-      if (cfg.cloudWorkers?.requiredAgentDevices !== undefined) throw new Error("Persona policy changed while preparing sandbox");
+      if (cfg.cloudWorkers?.requiredAgentDevices !== undefined) {
+        throw new Error("Persona policy changed while preparing sandbox");
+      }
       return;
     }
     const binding = resolveRequiredWorkerBinding(cfg, assertOwner());
     const environment = options.environments.get(placement.environmentId);
-    if (!binding || binding.profileId !== originalBinding.profileId ||
-      binding.deviceId !== originalBinding.deviceId || binding.workspacePath !== originalBinding.workspacePath ||
-      placement.executionMode !== "remote-exec" || !environment ||
+    if (
+      !binding ||
+      binding.profileId !== originalBinding.profileId ||
+      binding.deviceId !== originalBinding.deviceId ||
+      binding.workspacePath !== originalBinding.workspacePath ||
+      placement.executionMode !== "remote-exec" ||
+      !environment ||
       !isExactAttachedEnvironment(environment, placement) ||
       environment.profileId !== binding.profileId ||
       environment.providerId !== DEVICE_WORKER_PROVIDER_ID ||
       environment.nodeDeviceId !== binding.deviceId ||
       workerInferencePlacement(environment) !== "gateway" ||
       (placement.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF &&
-        (!binding.workspacePath || binding.workspacePath !== placement.remoteWorkspaceDir))) {
+        (!binding.workspacePath || binding.workspacePath !== placement.remoteWorkspaceDir))
+    ) {
       throw new Error("Required persona sandbox identity changed; no fallback");
     }
     assertTransport!();

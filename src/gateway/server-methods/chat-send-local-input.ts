@@ -1,6 +1,6 @@
-import { hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { isVisibleSpawnedSession } from "../../agents/subagents/spawn/subagent-capabilities.js";
+import { hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import { resolveChannelResetConfig, resolveSessionResetType } from "../../config/sessions.js";
 import {
   resolvePreparedSessionEntryResetFreshness,

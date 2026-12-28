@@ -56,6 +56,16 @@ export function createRequiredWorkerSessionPreparation(options: {
           '" is not configured; configure it and retry.',
       );
     }
+    // Preserve upstream's early refusal for the legacy scalar policy. A
+    // mapped policy must first resolve a canonical persona/storage owner.
+    if (initialMap === undefined && legacyRequired) {
+      const preflightError =
+        workerInferenceProfileError(options.getConfig(), legacyRequired, true) ??
+        options.targetError?.(legacyRequired);
+      if (preflightError) {
+        throw new RequiredWorkerProfileError(preflightError);
+      }
+    }
     return await withGatewayWorkerSessionAdmission(
       {
         identity: {
@@ -85,8 +95,12 @@ export function createRequiredWorkerSessionPreparation(options: {
         if (!required || !profile) {
           throw new RequiredWorkerProfileError("Required worker profile is unavailable; retry.");
         }
-        const inferenceError = workerInferenceProfileError(options.getConfig(), required, true) ?? options.targetError?.(required);
-        if (inferenceError) throw new RequiredWorkerProfileError(inferenceError);
+        const inferenceError =
+          workerInferenceProfileError(options.getConfig(), required, true) ??
+          options.targetError?.(required);
+        if (inferenceError) {
+          throw new RequiredWorkerProfileError(inferenceError);
+        }
         assertRequiredAgentDeviceFolder(binding, source.entry.deviceFolder);
         const snapshot = structuredClone(profile);
         const assertProfileCurrent = () => {

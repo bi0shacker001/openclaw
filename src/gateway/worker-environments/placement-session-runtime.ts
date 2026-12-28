@@ -1,4 +1,3 @@
-import { hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
 import { resolveSharedAuthStoreOwnershipAsync } from "../../agents/auth-profiles/path-resolve.async.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
@@ -16,6 +15,7 @@ import { resolveSessionConfiguredDefault } from "../../agents/session-model-ref.
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { captureRuntimeStateEnvironment } from "../../config/paths.js";
+import { hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { withSessionEntriesFromStoresInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";

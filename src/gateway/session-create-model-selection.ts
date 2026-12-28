@@ -1,4 +1,3 @@
-import type { RequiredWorkerSelectionAdmission } from "../config/required-worker-selection-admission.js";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -26,6 +25,7 @@ import {
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { resolveEffectiveAgentRuntime } from "../agents/thinking-runtime.js";
 import type { SessionForkAdmission } from "../auto-reply/reply/session-fork.js";
+import type { RequiredWorkerSelectionAdmission } from "../config/required-worker-selection-admission.js";
 import { inheritSessionSelection } from "../config/sessions/session-entry-selection.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { SessionEntry } from "../config/sessions/types.js";

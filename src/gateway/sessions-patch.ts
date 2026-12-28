@@ -1,4 +1,3 @@
-import type { RequiredWorkerSelectionAdmission } from "../config/required-worker-selection-admission.js";
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -48,6 +47,7 @@ import {
   normalizeVerboseLevel,
   resolveThinkingProfile,
 } from "../auto-reply/thinking.js";
+import type { RequiredWorkerSelectionAdmission } from "../config/required-worker-selection-admission.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions.js";
 import {
   buildSessionCreationStamp,

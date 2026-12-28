@@ -1,6 +1,4 @@
 import type { SessionMoveTarget } from "../../packages/gateway-protocol/src/schema/session-placement.js";
-import type { OpenClawConfig } from "./types.openclaw.js";
-
 import {
   resolveRequiredAgentDeviceBinding,
   resolveRequiredAgentDeviceForNewSession,
@@ -8,13 +6,16 @@ import {
   type TrustedSessionOwner,
 } from "./required-agent-device-placement.js";
 import { RequiredWorkerProfileError } from "./required-worker-profile-error.js";
+import type { OpenClawConfig } from "./types.openclaw.js";
 
 export { RequiredWorkerProfileError } from "./required-worker-profile-error.js";
 
 type WorkerPolicyConfig = Pick<OpenClawConfig, "cloudWorkers">;
 
 export function hasRequiredWorkerPolicy(config: WorkerPolicyConfig): boolean {
-  return Boolean(config.cloudWorkers?.requiredProfile || config.cloudWorkers?.requiredAgentDevices !== undefined);
+  return Boolean(
+    config.cloudWorkers?.requiredProfile || config.cloudWorkers?.requiredAgentDevices !== undefined,
+  );
 }
 
 /** Never use scalar fallback when a per-agent map is present. */
@@ -27,7 +28,9 @@ export function resolveRequiredWorkerBinding(
     return undefined;
   }
   if (!owner) {
-    throw new RequiredWorkerProfileError("Required agent device policy needs authoritative session ownership.");
+    throw new RequiredWorkerProfileError(
+      "Required agent device policy needs authoritative session ownership.",
+    );
   }
   return resolveRequiredAgentDeviceBinding(map, config.cloudWorkers?.profiles ?? {}, owner);
 }
@@ -52,16 +55,25 @@ export function resolveRequiredWorkerBindingForNewSession(
     return undefined;
   }
   if (!authorizedRosterAgentId) {
-    throw new RequiredWorkerProfileError("Required agent device policy needs canonical roster owner before session creation.");
+    throw new RequiredWorkerProfileError(
+      "Required agent device policy needs canonical roster owner before session creation.",
+    );
   }
-  return resolveRequiredAgentDeviceForNewSession(map, config.cloudWorkers?.profiles ?? {}, authorizedRosterAgentId);
+  return resolveRequiredAgentDeviceForNewSession(
+    map,
+    config.cloudWorkers?.profiles ?? {},
+    authorizedRosterAgentId,
+  );
 }
 
 export function resolveRequiredProfileForNewSession(
   config: WorkerPolicyConfig,
   authorizedRosterAgentId?: string,
 ): string | undefined {
-  return resolveRequiredWorkerBindingForNewSession(config, authorizedRosterAgentId)?.profileId ?? config.cloudWorkers?.requiredProfile;
+  return (
+    resolveRequiredWorkerBindingForNewSession(config, authorizedRosterAgentId)?.profileId ??
+    config.cloudWorkers?.requiredProfile
+  );
 }
 
 type WorkerSelection = {
@@ -88,7 +100,10 @@ export function assertRequiredWorkerSelectionForNewSession(
   selection: WorkerSelection,
   authorizedRosterAgentId?: string,
 ): void {
-  assertRequiredWorkerSelectionProfile(resolveRequiredProfileForNewSession(config, authorizedRosterAgentId), selection);
+  assertRequiredWorkerSelectionProfile(
+    resolveRequiredProfileForNewSession(config, authorizedRosterAgentId),
+    selection,
+  );
 }
 
 function assertRequiredWorkerSelectionProfile(
@@ -120,7 +135,12 @@ function assertRequiredWorkerSelectionProfile(
 
 export function assertRequiredWorkerDispatch(
   config: Pick<OpenClawConfig, "cloudWorkers">,
-  request: { profileId: string; executionMode: string; machineClass?: string; os?: string; deviceId?: string;
+  request: {
+    profileId: string;
+    executionMode: string;
+    machineClass?: string;
+    os?: string;
+    deviceId?: string;
     inheritedProfile?: { providerId: string; profileSnapshot: { settings?: unknown } };
   },
   owner?: TrustedSessionOwner,
@@ -134,11 +154,19 @@ export function assertRequiredWorkerDispatch(
   // map even if its separately supplied deviceId happens to be correct.
   const inherited = request.inheritedProfile;
   const settings = inherited?.profileSnapshot.settings as Record<string, unknown> | undefined;
-  if (binding && inherited && (
-    inherited.providerId !== "device" || !settings || typeof settings !== "object" || Array.isArray(settings) ||
-    settings.device !== binding.deviceId || (settings.inference !== undefined && settings.inference !== "gateway")
-  )) {
-    throw new RequiredWorkerProfileError("Inherited persona worker profile is not the required signed device and inference placement.");
+  if (
+    binding &&
+    inherited &&
+    (inherited.providerId !== "device" ||
+      !settings ||
+      typeof settings !== "object" ||
+      Array.isArray(settings) ||
+      settings.device !== binding.deviceId ||
+      (settings.inference !== undefined && settings.inference !== "gateway"))
+  ) {
+    throw new RequiredWorkerProfileError(
+      "Inherited persona worker profile is not the required signed device and inference placement.",
+    );
   }
   if (
     request.profileId !== required ||
@@ -174,7 +202,8 @@ export function requiredWorkerHelperError(
   config: Pick<OpenClawConfig, "cloudWorkers">,
   workerAdmitted = false,
 ): { error: string } | undefined {
-  return hasRequiredWorkerPolicy(config) && (!workerAdmitted || config.cloudWorkers?.requiredAgentDevices !== undefined)
+  return hasRequiredWorkerPolicy(config) &&
+    (!workerAdmitted || config.cloudWorkers?.requiredAgentDevices !== undefined)
     ? {
         error:
           "Sessionless model helpers are unsupported when cloudWorkers.requiredProfile is configured; run the task in a worker-backed session.",

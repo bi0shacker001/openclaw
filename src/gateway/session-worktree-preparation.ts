@@ -1,4 +1,3 @@
-import { hasRequiredWorkerPolicy } from "../config/required-worker-profile.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -55,6 +54,7 @@ import type {
   WorktreeSourceStage,
   WorktreeWaitBudget,
 } from "../agents/worktrees/types.js";
+import { hasRequiredWorkerPolicy } from "../config/required-worker-profile.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,

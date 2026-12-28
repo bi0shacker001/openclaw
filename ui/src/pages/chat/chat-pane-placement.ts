@@ -318,8 +318,14 @@ export function resolveChatPanePlacement(params: {
   return {
     moving,
     restarting,
-    moveDisabledReason: params.mappedPlacement ? t("sessionsView.actionUnavailable") : moveDisabledReason,
-    reclaimDisabledReason: params.mappedPlacement ? t("sessionsView.actionUnavailable") : reclaimDisabledReason,
-    recoveryDisabledReason: params.mappedPlacement ? t("sessionsView.actionUnavailable") : recoveryDisabledReason,
+    moveDisabledReason: params.mappedPlacement
+      ? t("sessionsView.actionUnavailable")
+      : moveDisabledReason,
+    reclaimDisabledReason: params.mappedPlacement
+      ? t("sessionsView.actionUnavailable")
+      : reclaimDisabledReason,
+    recoveryDisabledReason: params.mappedPlacement
+      ? t("sessionsView.actionUnavailable")
+      : recoveryDisabledReason,
   };
 }
