@@ -48,6 +48,10 @@ jobs:
           node-version: 24.24.0
           package-manager-cache: false
       - run: corepack enable && pnpm install --frozen-lockfile --ignore-scripts
+      - name: Stamp fork version from the upstream package version
+        run: |
+          base=$(node -p 'require("./package.json").version')
+          npm pkg set version="$base-omw.$GITHUB_RUN_NUMBER"
       - run: pnpm build:package
         env:
           OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: '8192'
@@ -76,14 +80,16 @@ jobs:
         run: |
           set -euo pipefail
           export GH_REPO="$GITHUB_REPOSITORY"
-          tag="build-$GITHUB_SHA"
-          tar -xOzf openclaw.tgz package/dist/build-info.json |
-            jq -e --arg sha "$GITHUB_SHA" '.commit == $sha'
+          info=$(tar -xOzf openclaw.tgz package/dist/build-info.json)
+          version=$(jq -er --arg sha "$GITHUB_SHA" 'select(.commit == $sha) | .version' <<< "$info")
+          [[ "$version" == *-omw."$GITHUB_RUN_NUMBER" ]]
+          test "$(tar -xOzf openclaw.tgz package/package.json | jq -r .version)" = "$version"
+          tag="v$version"
           sha256sum openclaw.tgz > SHA256SUMS
           tip=$(gh api "repos/$GH_REPO/git/ref/heads/omw/develop" --jq .object.sha)
           if [[ "$tip" != "$GITHUB_SHA" ]]; then echo "Superseded by $tip"; exit 0; fi
           if gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx false; then exit 0; fi
           gh release create "$tag" --target "$GITHUB_SHA" --latest \
-            --title "OpenClaw fork ${GITHUB_SHA:0:12}" \
+            --title "OpenClaw $version" \
             --notes "Built by $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" \
             openclaw.tgz SHA256SUMS
