@@ -951,3 +951,41 @@ describe("device folder selection", () => {
     expect(f.state).toMatchObject({ deviceFolder: undefined, freshWorkspace: true });
   });
 });
+
+describe("required persistent persona workspace", () => {
+  it("starts a normal persona conversation without an empty checkout or remembered host path", () => {
+    const fixture = createRepositoryFixture();
+    Object.defineProperties(fixture.gateway, {
+      mappedPlacement: { value: true },
+      requiredProfile: { value: "primary" },
+      requiredPersistentWorkspace: { value: true },
+    });
+    fixture.readPreference.mockReturnValue({
+      workspace: "/old/gateway",
+      folder: "/old/other",
+      worktree: true,
+    });
+    try {
+      fixture.state.adoptAgentDefaults();
+      expect(fixture.state.requiredPersonaWorkspace).toBe(true);
+      expect(fixture.state.freshWorkspace).toBe(false);
+      expect(fixture.state.worktree).toBe(false);
+      expect(fixture.state.folderSubmissionBlocked()).toBe(false);
+      const request = createParams(fixture.state, "Hello");
+      expect(request).toMatchObject({ agentId: "main", message: "", titleSource: "Hello" });
+      for (const key of [
+        "cwd",
+        "projectId",
+        "projectGitUrl",
+        "repository",
+        "worktree",
+        "worktreeSource",
+      ]) {
+        expect(request).not.toHaveProperty(key);
+      }
+    } finally {
+      fixture.state.modelControl.reset();
+      fixture.browser.disconnect();
+    }
+  });
+});

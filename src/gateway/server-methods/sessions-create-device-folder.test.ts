@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
 import { loadSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { NODE_WORKER_WORKSPACE_EXEC_COMMAND } from "../../infra/node-commands.js";
@@ -169,4 +170,67 @@ test("sessions.create persists nothing when the device is revoked while the node
   expect(invoke).toHaveBeenCalledOnce();
   expect(result.ok).toBe(false);
   expect(read()).toBeUndefined();
+});
+
+function mappedFolderFixture() {
+  const profileId = "primary";
+  const deviceId = "c".repeat(64);
+  const workspacePath = "/srv/agents/primary/workspace";
+  setRuntimeConfigSnapshot({
+    ...getRuntimeConfig(),
+    cloudWorkers: {
+      requiredAgentDevices: { main: { profileId, deviceId, workspacePath } },
+      profiles: {
+        [profileId]: {
+          provider: "device",
+          install: "bundle",
+          settings: { device: deviceId, inference: "gateway" },
+        },
+      },
+    },
+  });
+  node = createNodeWorkerBundleTestNode({
+    nodeId: deviceId,
+    workerHost: { deviceFolders: true },
+    commands: ["system.run"],
+  });
+  getCurrentNode.mockResolvedValue(node);
+  return { deviceId, workspacePath };
+}
+
+test("required persona creates the default persistent folder after exact native validation", async () => {
+  const { deviceId, workspacePath } = mappedFolderFixture();
+  invoke.mockResolvedValue(validationResponse(workspacePath));
+  const prepare = vi.fn(async (identity, task) => {
+    expect(identity).toMatchObject({ sessionKey: key, agentId: "main" });
+    await task(() => {});
+  });
+  const result = await create(
+    {},
+    {
+      ...controlUiClient,
+      context: { workerPlacementDispatchService: { withRequiredSession: prepare } },
+    },
+  );
+  expect(result.ok, JSON.stringify(result.error)).toBe(true);
+  expect(read()?.deviceFolder).toEqual({ deviceId, path: workspacePath });
+  expect(read()?.worktree).toBeUndefined();
+  expect(getCurrentNode).toHaveBeenCalledWith(deviceId);
+  expect(prepare).toHaveBeenCalledOnce();
+});
+
+test("required persona rejects native canonicalization to another path without storing a row", async () => {
+  mappedFolderFixture();
+  invoke.mockResolvedValue(validationResponse("/some/other/workspace"));
+  const prepare = vi.fn();
+  const result = await create(
+    {},
+    {
+      ...controlUiClient,
+      context: { workerPlacementDispatchService: { withRequiredSession: prepare } },
+    },
+  );
+  expect(result.ok).toBe(false);
+  expect(read()).toBeUndefined();
+  expect(prepare).not.toHaveBeenCalled();
 });

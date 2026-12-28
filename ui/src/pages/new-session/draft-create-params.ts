@@ -27,15 +27,18 @@ export function buildSelectedSessionCreateParams(
     thinkingLevel: place.modelControl.thinkingLevel,
     fastMode: place.modelControl.fastMode,
     cyberAccessProgram: place.modelControl.accessProgramForSubmission(),
-    projectId: selectedDraftProjectId(place),
-    projectGitUrl: place.hostedEnvironment ? undefined : place.browser.remoteProject?.cloneUrl,
+    projectId: place.requiredPersonaWorkspace ? undefined : selectedDraftProjectId(place),
+    projectGitUrl:
+      place.hostedEnvironment || place.requiredPersonaWorkspace
+        ? undefined
+        : place.browser.remoteProject?.cloneUrl,
     repository: place.remoteRepository,
     deviceFolder: place.deviceFolder,
     worktree: place.worktree,
     worktreeSource: place.freshWorkspace ? "empty" : undefined,
     baseRef: place.baseRef,
     worktreeName: place.worktreeName,
-    cwd: place.hostedEnvironment ? undefined : place.folder,
+    cwd: place.hostedEnvironment || place.requiredPersonaWorkspace ? undefined : place.folder,
     workspace: place.workspacePath(),
   };
   const displayName = normalizeOptionalString(draft.displayName);

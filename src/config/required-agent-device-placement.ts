@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { RequiredWorkerProfileError } from "./required-worker-profile-error.js";
 
 /**
@@ -8,6 +9,7 @@ import { RequiredWorkerProfileError } from "./required-worker-profile-error.js";
 export type RequiredAgentDeviceBinding = Readonly<{
   profileId: string;
   deviceId: string;
+  workspacePath?: string;
 }>;
 export type RequiredAgentDeviceBindings = Readonly<Record<string, RequiredAgentDeviceBinding>>;
 type DeviceProfile = Readonly<{
@@ -42,14 +44,52 @@ function own<T>(record: Readonly<Record<string, T>>, key: string): T | undefined
   return Object.hasOwn(record, key) ? record[key] : undefined;
 }
 
-function validateBinding(binding: RequiredAgentDeviceBinding | undefined): RequiredAgentDeviceBinding {
+export type RequiredAgentDeviceFolder = Readonly<{ deviceId: string; path: string }>;
+
+function isCanonicalWorkspacePath(value: string): boolean {
+  return (
+    value.length <= 4096 &&
+    value.length > 1 &&
+    value === value.trim() &&
+    posix.isAbsolute(value) &&
+    posix.normalize(value) === value &&
+    !value.endsWith("/") &&
+    !value.includes("\\") &&
+    !/[\u0000-\u001f\u007f]/u.test(value)
+  );
+}
+
+/** A configured default is never a client-selected node or arbitrary path. */
+export function requiredAgentDefaultDeviceFolder(
+  binding: RequiredAgentDeviceBinding | undefined,
+): RequiredAgentDeviceFolder | undefined {
+  return binding?.workspacePath
+    ? { deviceId: binding.deviceId, path: binding.workspacePath }
+    : undefined;
+}
+
+export function assertRequiredAgentDeviceFolder(
+  binding: RequiredAgentDeviceBinding | undefined,
+  folder: RequiredAgentDeviceFolder | undefined,
+): void {
+  if (!folder) return;
+  const admitted = requiredAgentDefaultDeviceFolder(binding);
+  if (!admitted || folder.deviceId !== admitted.deviceId || folder.path !== admitted.path) {
+    refuse("Persona device folder does not match the exact admitted workspace; no fallback.");
+  }
+}
+
+function validateBinding(
+  binding: RequiredAgentDeviceBinding | undefined,
+): RequiredAgentDeviceBinding {
   if (
     !binding ||
     typeof binding.profileId !== "string" ||
     !binding.profileId ||
     binding.profileId !== binding.profileId.trim() ||
     typeof binding.deviceId !== "string" ||
-    !SIGNED_DEVICE_ID.test(binding.deviceId)
+    !SIGNED_DEVICE_ID.test(binding.deviceId) ||
+    (binding.workspacePath !== undefined && !isCanonicalWorkspacePath(binding.workspacePath))
   ) {
     refuse("Required persona device binding is missing or invalid.");
   }

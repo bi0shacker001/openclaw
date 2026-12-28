@@ -223,8 +223,13 @@ export class DraftPlaceState {
     }
   }
 
+  get requiredPersonaWorkspace(): boolean {
+    return this.requiredPlacement && this.gateway.requiredPersistentWorkspace;
+  }
+
   get worktree(): boolean {
     return (
+      !this.requiredPersonaWorkspace &&
       !this.deviceFolder &&
       !this.hostedEnvironment &&
       (this.remotePlacement || this.repositoryState.worktree) &&
@@ -240,6 +245,7 @@ export class DraftPlaceState {
     return (
       !this.deviceFolder &&
       !this.hostedEnvironment &&
+      !this.requiredPersonaWorkspace &&
       !this.freshWorkspace &&
       this.repositoryState.checkoutVisible(Boolean(this.browser.projectId))
     );
@@ -248,6 +254,7 @@ export class DraftPlaceState {
   get freshWorkspace(): boolean {
     return (
       !this.deviceFolder &&
+      !this.requiredPersonaWorkspace &&
       (this.requiredPlacement || (this.remotePlacement && this.selection.freshWorkspace))
     );
   }
@@ -292,7 +299,7 @@ export class DraftPlaceState {
 
   get cloudProfileId(): string {
     return this.requiredPlacement
-      ? this.gateway.requiredProfile ?? ""
+      ? (this.gateway.requiredProfile ?? "")
       : this.hostedEnvironment
         ? ""
         : this.selection.cloudProfileId;
@@ -399,7 +406,7 @@ export class DraftPlaceState {
     if (this.deviceFolder) {
       return !this.deviceFolderAvailable || !isAbsolutePath(this.deviceFolder.path.trim());
     }
-    if (this.hostedEnvironment || this.freshWorkspace) {
+    if (this.hostedEnvironment || this.freshWorkspace || this.requiredPersonaWorkspace) {
       return false;
     }
     if (this.browser.projectId || this.browser.remoteProject) {

@@ -1,4 +1,3 @@
-import { requiredProfileForAgent } from "../../lib/sessions/session-placement-policy.ts";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type {
   EnvironmentsListResult,
@@ -10,6 +9,7 @@ import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
+import { requiredProfileForAgent } from "../../lib/sessions/session-placement-policy.ts";
 import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
 import * as catalog from "./catalog-target.ts";
 import { CLOUD_PROFILE_RETRY_DELAYS_MS } from "./cloud-profile-discovery.ts";
@@ -186,7 +186,16 @@ export class DraftGatewayState {
 
   #readCloudProfiles(args = this.#cloudProfileInput()): Promise<void> {
     this.#cloudProfileArgs = args;
-    const [client, _connectionEpoch, canWrite, isAdmin, _recoveryScope, _runtimeId, policy, required] = args;
+    const [
+      client,
+      _connectionEpoch,
+      canWrite,
+      isAdmin,
+      _recoveryScope,
+      _runtimeId,
+      policy,
+      required,
+    ] = args;
     const request = {};
     this.#cloudProfileRequest = request;
     this.#cloudProfileStatus = client && policy ? "pending" : "initial";
@@ -296,11 +305,18 @@ export class DraftGatewayState {
 
   #selectedRequiredProfile() {
     const roster = this.callbacks.readAgents()?.state.agentsList;
-    return requiredProfileForAgent(roster?.sessionPlacement, this.callbacks.readAgentId?.() || roster?.defaultId);
+    return requiredProfileForAgent(
+      roster?.sessionPlacement,
+      this.callbacks.readAgentId?.() || roster?.defaultId,
+    );
   }
 
   get mappedPlacement(): boolean {
     return this.#placementPolicy()?.requiredAgentProfiles !== undefined;
+  }
+
+  get requiredPersistentWorkspace(): boolean {
+    return this.#selectedRequiredProfile()?.persistentWorkspace === true;
   }
 
   get requiredProfile(): string | undefined {
@@ -312,8 +328,11 @@ export class DraftGatewayState {
     const required = this.#selectedRequiredProfile();
     if (!policy) return false;
     if (!this.mappedPlacement) return !required || this.#cloudProfilesReadyValue;
-    return required !== undefined && this.#cloudProfilesReadyValue &&
-      this.#cloudProfilesValue.some((profile) => profile.id === required.id);
+    return (
+      required !== undefined &&
+      this.#cloudProfilesReadyValue &&
+      this.#cloudProfilesValue.some((profile) => profile.id === required.id)
+    );
   }
 
   get environments(): readonly DraftEnvironment[] | null {

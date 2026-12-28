@@ -4,7 +4,10 @@ import type {
   SessionPlacementAdmissionProvider,
   SessionPlacementTurnParams,
 } from "../../agents/session-placement-admission.js";
-import { captureRequiredWorkerSessionOwner, currentRequiredWorkerSessionOwner } from "../../agents/session-placement-admission.js";
+import {
+  captureRequiredWorkerSessionOwner,
+  currentRequiredWorkerSessionOwner,
+} from "../../agents/session-placement-admission.js";
 import type {
   LocalTurnPlacementClaim,
   RequiredSessionPlacementAdmission,
@@ -13,7 +16,11 @@ import { withSessionPlacementForcedTerminalSettlement } from "../../agents/sessi
 import { withSessionPlacementTurnInput } from "../../agents/session-placement-turn-input.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { getRuntimeConfig } from "../../config/config.js";
-import { assertRequiredWorkerLocalExecution, resolveRequiredWorkerBinding, resolveRequiredWorkerProfile } from "../../config/required-worker-profile.js";
+import {
+  assertRequiredWorkerLocalExecution,
+  resolveRequiredWorkerBinding,
+  resolveRequiredWorkerProfile,
+} from "../../config/required-worker-profile.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
@@ -27,9 +34,10 @@ import { createAbortError, racePromiseWithAbortSignal } from "../../infra/abort-
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
+import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
 import { assertMigratedPlacement } from "./placement-migration-guard.js";
-import { workerInferencePlacement } from "./inference-placement.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
+import { workerInferencePlacement } from "./inference-placement.js";
 import { placementTurnOwner } from "./placement-record.js";
 import type {
   WorkerSessionPlacementRecord,
@@ -121,7 +129,11 @@ export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOp
       const assertTransport = await options.captureRequiredDeviceTransport(binding.deviceId);
       return () => {
         const current = resolveRequiredWorkerBinding(getRuntimeConfig(), assertOwner());
-        if (current?.profileId !== binding.profileId || current?.deviceId !== binding.deviceId) {
+        if (
+          current?.profileId !== binding.profileId ||
+          current?.deviceId !== binding.deviceId ||
+          current?.workspacePath !== binding.workspacePath
+        ) {
           throw new Error("Required persona binding changed during turn; no fallback");
         }
         assertTransport();
@@ -130,14 +142,17 @@ export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOp
     assertLocalAllowed() {
       assertRequiredWorkerLocalExecution(getRuntimeConfig());
     },
-    assertCurrent(live: WorkerSessionPlacementRecord | undefined,
-      capturedOwner?: ReturnType<typeof captureRequiredWorkerSessionOwner>) {
+    assertCurrent(
+      live: WorkerSessionPlacementRecord | undefined,
+      capturedOwner?: ReturnType<typeof captureRequiredWorkerSessionOwner>,
+    ) {
       const cfg = getRuntimeConfig();
       // Candidate map requires the AsyncLocalStorage scope installed by the
       // current canonical storage/placement admission, not merely a stored row.
-      const owner = live && cfg.cloudWorkers?.requiredAgentDevices !== undefined
-        ? (capturedOwner ?? captureRequiredWorkerSessionOwner(live))()
-        : undefined;
+      const owner =
+        live && cfg.cloudWorkers?.requiredAgentDevices !== undefined
+          ? (capturedOwner ?? captureRequiredWorkerSessionOwner(live))()
+          : undefined;
       const binding = resolveRequiredWorkerBinding(cfg, owner);
       const required = resolveRequiredWorkerProfile(cfg, owner);
       if (required) {
@@ -155,7 +170,9 @@ export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOp
               !isExactAttachedEnvironment(live, environment) ||
               environment.nodeDeviceId !== binding.deviceId ||
               environment.providerId !== DEVICE_WORKER_PROVIDER_ID ||
-              workerInferencePlacement(environment) !== "gateway"))
+              workerInferencePlacement(environment) !== "gateway" ||
+              (live.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF &&
+                (!binding.workspacePath || live.remoteWorkspaceDir !== binding.workspacePath))))
         ) {
           throw new Error(
             "The live placement no longer satisfies the required worker profile policy.",

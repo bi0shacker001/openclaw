@@ -2,8 +2,8 @@ import { z } from "zod";
 import { parseDurationMs } from "../cli/parse-duration.js";
 import { workerWorkspaceDurabilitySchema } from "../plugins/worker-retention.js";
 import { normalizeCloudRepo } from "./cloud-worker-project-profiles.js";
-import { validateRequiredAgentDeviceBindings } from "./required-agent-device-placement.js";
 import { validateProviderSettings } from "./provider-settings.js";
+import { validateRequiredAgentDeviceBindings } from "./required-agent-device-placement.js";
 import { projectConfigFieldMetadata } from "./schema.field-metadata.js";
 import { configUiMetadata } from "./zod-schema.sensitive.js";
 
@@ -81,6 +81,7 @@ export const RequiredAgentDevicesSchema = z
     z.strictObject({
       profileId: CloudWorkerProfileIdSchema,
       deviceId: z.string().regex(/^[a-f0-9]{64}$/),
+      workspacePath: z.string().min(2).max(4096).optional(),
     }),
   )
   .refine((value) => Object.keys(value).length > 0, "Required agent device map must not be empty");
@@ -88,7 +89,9 @@ export const RequiredAgentDevicesSchema = z
 export const CloudWorkersConfigSchema = z
   .strictObject({
     requiredAgentDevices: RequiredAgentDevicesSchema.optional(),
-    requiredAgentCronJobs: z.record(z.uuid(), z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)).optional(),
+    requiredAgentCronJobs: z
+      .record(z.uuid(), z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/))
+      .optional(),
     requiredProfile: CloudWorkerProfileIdSchema.optional().register(configUiMetadata, {
       label: "Required Worker Profile",
       help: "Require every session to execute on this worker profile. Sessions are placed automatically and cannot fall back to Gateway execution. Unavailable workers block turns, not Gateway startup.",
@@ -125,12 +128,26 @@ export const CloudWorkersConfigSchema = z
       }),
   })
   .superRefine((value, context) => {
-    if (value.requiredAgentCronJobs !== undefined && (value.requiredAgentDevices === undefined || Object.values(value.requiredAgentCronJobs).some((id) => !Object.hasOwn(value.requiredAgentDevices!, id)))) {
-      context.addIssue({code:"custom", path:["requiredAgentCronJobs"], message:"Scheduled persona jobs require an exact mapped canonical owner."});
+    if (
+      value.requiredAgentCronJobs !== undefined &&
+      (value.requiredAgentDevices === undefined ||
+        Object.values(value.requiredAgentCronJobs).some(
+          (id) => !Object.hasOwn(value.requiredAgentDevices!, id),
+        ))
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["requiredAgentCronJobs"],
+        message: "Scheduled persona jobs require an exact mapped canonical owner.",
+      });
     }
     if (value.requiredAgentDevices !== undefined) {
       if (value.requiredProfile !== undefined) {
-        context.addIssue({code:"custom",path:["requiredAgentDevices"],message:"Per-agent device bindings cannot coexist with the global required profile."});
+        context.addIssue({
+          code: "custom",
+          path: ["requiredAgentDevices"],
+          message: "Per-agent device bindings cannot coexist with the global required profile.",
+        });
         return;
       }
       try {
@@ -141,7 +158,12 @@ export const CloudWorkersConfigSchema = z
           }
         }
       } catch (error) {
-        context.addIssue({code:"custom",path:["requiredAgentDevices"],message:error instanceof Error ? error.message : "Invalid required persona device bindings."});
+        context.addIssue({
+          code: "custom",
+          path: ["requiredAgentDevices"],
+          message:
+            error instanceof Error ? error.message : "Invalid required persona device bindings.",
+        });
       }
     }
   })
