@@ -116,8 +116,9 @@ export function assertRequiredWorkerSessionCreateCurrent(
   ) {
     throw new Error("Required worker policy changed during session creation; retry.");
   }
-  if (requiredProfile && params.deviceFolder)
+  if (requiredProfile && params.deviceFolder) {
     assertRequiredAgentDeviceFolder(binding, params.deviceFolder);
+  }
   assertRequiredWorkerSelectionForNewSession(config, params, authorizedRosterAgentId);
 }
 

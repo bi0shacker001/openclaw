@@ -326,8 +326,12 @@ export class DraftGatewayState {
   get placementPolicyReady(): boolean {
     const policy = this.#placementPolicy();
     const required = this.#selectedRequiredProfile();
-    if (!policy) return false;
-    if (!this.mappedPlacement) return !required || this.#cloudProfilesReadyValue;
+    if (!policy) {
+      return false;
+    }
+    if (!this.mappedPlacement) {
+      return !required || this.#cloudProfilesReadyValue;
+    }
     return (
       required !== undefined &&
       this.#cloudProfilesReadyValue &&

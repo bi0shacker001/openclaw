@@ -175,17 +175,17 @@ export function createRequiredWorkerSessionPreparation(options: {
           },
           assertCurrent,
           assertWorkspacePlacement: binding
-            ? (placement) => {
+            ? (activePlacement) => {
                 // Disk-backed admission retains the original row identity;
                 // our own workspace commit updates source.entry during preparation.
                 source.assertCurrent();
                 const folder = source.entry.deviceFolder;
                 assertRequiredAgentDeviceFolder(binding, folder);
                 const placedFolder =
-                  placement.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF;
+                  activePlacement.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF;
                 if (
                   placedFolder !== Boolean(folder) ||
-                  (folder && placement.remoteWorkspaceDir !== folder.path)
+                  (folder && activePlacement.remoteWorkspaceDir !== folder.path)
                 ) {
                   throw new RequiredWorkerProfileError(
                     "Active worker workspace differs from the admitted session folder; no fallback.",

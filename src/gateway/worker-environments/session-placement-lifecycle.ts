@@ -501,7 +501,9 @@ export async function ensureWorkerSessionPlacement(params: {
           "The session's recorded worker profile is unavailable; repair its environment record before retrying. Its workspace will not be moved automatically.",
         );
       }
-      if (placement.state === "active") params.assertWorkspacePlacement?.(placement);
+      if (placement.state === "active") {
+        params.assertWorkspacePlacement?.(placement);
+      }
       if (environment && environment.profileId !== request.profileId) {
         throw new Error(
           "The session is bound to another worker profile; its workspace will not be moved automatically.",

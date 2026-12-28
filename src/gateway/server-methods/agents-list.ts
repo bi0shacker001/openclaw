@@ -105,7 +105,9 @@ export const agentListHandlers: GatewayRequestHandlers = {
           ? {
               requiredAgentProfiles: Object.fromEntries(
                 agents.flatMap((agent) => {
-                  if (!Object.hasOwn(requiredMap, agent.id)) return [];
+                  if (!Object.hasOwn(requiredMap, agent.id)) {
+                    return [];
+                  }
                   const binding = requiredMap[agent.id]!;
                   const profile = requiredProfiles[binding.profileId]!;
                   return [

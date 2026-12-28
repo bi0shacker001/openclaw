@@ -55,7 +55,10 @@ function isCanonicalWorkspacePath(value: string): boolean {
     posix.normalize(value) === value &&
     !value.endsWith("/") &&
     !value.includes("\\") &&
-    !/[\u0000-\u001f\u007f]/u.test(value)
+    !Array.from(value).some((character) => {
+      const code = character.charCodeAt(0);
+      return code < 32 || code === 127;
+    })
   );
 }
 
@@ -72,7 +75,9 @@ export function assertRequiredAgentDeviceFolder(
   binding: RequiredAgentDeviceBinding | undefined,
   folder: RequiredAgentDeviceFolder | undefined,
 ): void {
-  if (!folder) return;
+  if (!folder) {
+    return;
+  }
   const admitted = requiredAgentDefaultDeviceFolder(binding);
   if (!admitted || folder.deviceId !== admitted.deviceId || folder.path !== admitted.path) {
     refuse("Persona device folder does not match the exact admitted workspace; no fallback.");
