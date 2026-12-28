@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { isForkVersion, usesForkFeed } from "../infra/fork-release.js";
 import {
   compareOpenClawReleaseVersions,
   compareSemverStrings,
@@ -233,6 +234,12 @@ export function startNodeHostAutoUpdate(params: {
   };
   const isNewer = (version: string) => (compareSemverStrings(version, VERSION) ?? 0) > 0;
   const resolveTargetVersion = async (channel: UpdateChannel, preferred: string | undefined) => {
+    if (channel === "stable" && usesForkFeed() && preferred) {
+      if (!isForkVersion(preferred)) {
+        throw new Error("The gateway requested a different update source.");
+      }
+      return isNewer(preferred) ? preferred : undefined;
+    }
     if (
       preferred &&
       isNewer(preferred) &&
