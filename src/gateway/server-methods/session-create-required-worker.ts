@@ -6,7 +6,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { GitHubCredentialReader } from "../../agents/github-credential-reader.js";
 import type { SessionPlacementAdmissionProvider } from "../../agents/session-placement-admission.js";
-import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
+import { assertRequiredWorkerSelectionForNewSession, resolveRequiredWorkerBindingForNewSession } from "../../config/required-worker-profile.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -15,15 +15,24 @@ import { validateSessionDeviceFolderSelection } from "../session-device-folder.j
 export function prepareRequiredWorkerSessionCreate(
   params: SessionsCreateParams,
   config: OpenClawConfig,
-): { requiredProfile?: string; automaticEmptyWorkspace: boolean; error?: ErrorShape } {
+  authorizedRosterAgentId?: string,
+): { requiredProfile?: string; requiredDeviceId?: string; automaticEmptyWorkspace: boolean; error?: ErrorShape } {
   const selectionError = validateSessionDeviceFolderSelection(params);
   if (selectionError) {
     return { automaticEmptyWorkspace: false, error: selectionError };
   }
-  const requiredProfile = config.cloudWorkers?.requiredProfile;
+  let binding: ReturnType<typeof resolveRequiredWorkerBindingForNewSession>;
+  try {
+    binding = resolveRequiredWorkerBindingForNewSession(config, authorizedRosterAgentId);
+  } catch (error) {
+    return { automaticEmptyWorkspace: false, error: errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error)) };
+  }
+  const requiredProfile = binding?.profileId ?? config.cloudWorkers?.requiredProfile;
+  const requiredDeviceId = binding?.deviceId;
   if (requiredProfile && params.deviceFolder) {
     return {
       requiredProfile,
+      ...(requiredDeviceId ? { requiredDeviceId } : {}),
       automaticEmptyWorkspace: false,
       error: errorShape(
         ErrorCodes.INVALID_REQUEST,
@@ -32,34 +41,38 @@ export function prepareRequiredWorkerSessionCreate(
     };
   }
   try {
-    assertRequiredWorkerSelection(config, params);
+    assertRequiredWorkerSelectionForNewSession(config, params, authorizedRosterAgentId);
   } catch (error) {
     return {
       requiredProfile,
+      ...(requiredDeviceId ? { requiredDeviceId } : {}),
       automaticEmptyWorkspace: false,
       error: errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error)),
     };
   }
   if (!requiredProfile || params.repository || params.catalogId || params.worktree === true) {
-    return { requiredProfile, automaticEmptyWorkspace: false };
+    return { requiredProfile, ...(requiredDeviceId ? { requiredDeviceId } : {}), automaticEmptyWorkspace: false };
   }
   params.worktree = true;
   if (!params.cwd && !params.projectId && !params.projectGitUrl) {
     params.worktreeSource = "empty";
-    return { requiredProfile, automaticEmptyWorkspace: true };
+    return { requiredProfile, ...(requiredDeviceId ? { requiredDeviceId } : {}), automaticEmptyWorkspace: true };
   }
-  return { requiredProfile, automaticEmptyWorkspace: false };
+  return { requiredProfile, ...(requiredDeviceId ? { requiredDeviceId } : {}), automaticEmptyWorkspace: false };
 }
 
 export function assertRequiredWorkerSessionCreateCurrent(
   config: OpenClawConfig,
   requiredProfile: string | undefined,
   params: SessionsCreateParams,
+  authorizedRosterAgentId?: string,
+  requiredDeviceId?: string,
 ): void {
-  if (config.cloudWorkers?.requiredProfile !== requiredProfile) {
+  const binding = resolveRequiredWorkerBindingForNewSession(config, authorizedRosterAgentId);
+  if ((binding?.profileId ?? config.cloudWorkers?.requiredProfile) !== requiredProfile || binding?.deviceId !== requiredDeviceId) {
     throw new Error("Required worker policy changed during session creation; retry.");
   }
-  assertRequiredWorkerSelection(config, params);
+  assertRequiredWorkerSelectionForNewSession(config, params, authorizedRosterAgentId);
 }
 
 export function requiredWorkerWorkspaceReuseError(

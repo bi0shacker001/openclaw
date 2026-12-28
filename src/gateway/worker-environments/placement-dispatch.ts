@@ -1,7 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfig } from "../../config/config.js";
+import { captureRequiredDeviceDispatchOwner } from "./required-device-dispatch-scope.js";
 import {
   assertRequiredWorkerDispatch,
+  hasRequiredWorkerPolicy,
   RequiredWorkerProfileError,
 } from "../../config/required-worker-profile.js";
 import { normalizeCapabilityProviderId } from "../../plugins/provider-registry-shared.js";
@@ -165,6 +167,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       undefined,
       ["workspaceResolution", "projectIntentPreparation"],
     );
+    const assertOwner = captureRequiredDeviceDispatchOwner(request);
     let dispatchActive = true;
     const assertCurrent = composePlacementAuthorization(authorize, () => {
       if (!dispatchActive) {
@@ -172,7 +175,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       }
       signal?.throwIfAborted();
       const config = getRuntimeConfig();
-      assertRequiredWorkerDispatch(config, request);
+      assertRequiredWorkerDispatch(config, request, assertOwner());
       if (request.inheritedProfile?.providerId === DEVICE_WORKER_PROVIDER_ID) {
         requireInheritedWorkerProfileAuthorization(
           request.profileId,
@@ -576,7 +579,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     onTransition?: (placement: WorkerDispatchPlacement) => void,
   ): Promise<WorkerReclaimPlacement> => {
     authorize?.();
-    if (request.recoverToGateway && getRuntimeConfig().cloudWorkers?.requiredProfile) {
+    if (request.recoverToGateway && hasRequiredWorkerPolicy(getRuntimeConfig())) {
       throw new RequiredWorkerProfileError(
         "Gateway recovery is disabled by the required worker profile policy; Stop retains the workspace for remote recovery.",
       );

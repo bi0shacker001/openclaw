@@ -1,3 +1,5 @@
+import { getRuntimeConfig } from "../../config/config.js";
+import { assertRequiredMappedCronJob } from "../../config/required-worker-selection-admission.js";
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { isCronWithinActiveHours, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
@@ -117,6 +119,11 @@ export async function executeJobCore(
       ? state.deps.resolveDefaultAgentId()
       : state.deps.defaultAgentId,
   );
+  try {
+    assertRequiredMappedCronJob(getRuntimeConfig(), job, agentId);
+  } catch (error) {
+    return { status: "error", error: error instanceof Error ? error.message : "Scheduled persona job refused.", executionStarted: false };
+  }
   let migrationPending = options?.migrationPending;
   if (migrationPending === undefined && agentId) {
     const receipts = await readDefaultProactiveJobReceiptsByKeyAsync(state.deps.storeKey, [

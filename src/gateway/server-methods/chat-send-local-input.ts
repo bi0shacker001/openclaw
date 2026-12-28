@@ -1,3 +1,4 @@
+import { hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { isVisibleSpawnedSession } from "../../agents/subagents/spawn/subagent-capabilities.js";
 import { resolveChannelResetConfig, resolveSessionResetType } from "../../config/sessions.js";
@@ -72,7 +73,7 @@ export function isLocalChatInputAdmission(
   const cfg = context.getRuntimeConfig();
   const entry = current.entry ?? initialEntry;
   if (
-    cfg.cloudWorkers?.requiredProfile ||
+    hasRequiredWorkerPolicy(cfg) ||
     requiresRuntimeApprovedChatInput(params.client) ||
     (placement && placement.state !== "local") ||
     !entry ||

@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { MappedWorkerInferenceAuthority } from "./required-worker-inference-authority.js";
 import type { Model } from "../llm/types.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type { ResolvedProviderAuth } from "./model-auth.js";
@@ -30,7 +31,7 @@ export type PrepareModelWithCredentialsParams = {
 };
 
 export type PrepareSimpleCompletionModelParams = PrepareModelWithCredentialsParams & {
-  workerInferenceAuthority?: { assertCurrent: () => void };
+  workerInferenceAuthority?: { assertCurrent: () => void; mapped?: MappedWorkerInferenceAuthority };
 };
 
 export type PreparedSimpleCompletionModel =

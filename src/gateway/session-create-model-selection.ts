@@ -1,3 +1,4 @@
+import type { RequiredWorkerSelectionAdmission } from "../config/required-worker-selection-admission.js";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   ErrorCodes,
@@ -50,6 +51,7 @@ import {
 import { resolveSessionWorkerPlacementContext } from "./session-worker-placement-context.js";
 
 export async function prepareSessionCreateRuntimeSelection(params: {
+  requiredWorkerSelection?: RequiredWorkerSelectionAdmission;
   request: Pick<
     CreateGatewaySessionParams,
     | "cfg"
@@ -85,6 +87,7 @@ export async function prepareSessionCreateRuntimeSelection(params: {
       : undefined;
   const selection = await prepareSessionPatchRuntimeSelection({
     cfg: request.cfg,
+    requiredWorkerSelection: params.requiredWorkerSelection,
     agentId: params.agentId,
     operatorAuthority: params.operatorAuthority,
     validateInheritedRuntime: true,

@@ -1,3 +1,5 @@
+import { getRuntimeConfig } from "../config/config.js";
+import { captureRequiredWorkerSelectionAdmission, type RequiredWorkerSelectionAdmission } from "../config/required-worker-selection-admission.js";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
@@ -290,6 +292,11 @@ async function createGatewaySessionInScope(
     canonicalParentSessionKey = parent.canonicalKey;
     parentSessionEntry = parent.entry;
     parentSessionTarget = parent.target;
+  }
+  if (params.cfg.cloudWorkers?.requiredAgentDevices !== undefined && parentSessionKey) {
+    // Do not copy parent context or workspace into a child before explicit child
+    // admission has been qualified, even when the requested profile is the same.
+    return invalidSessionRequest("Child and fork session creation are unavailable under required persona placement until isolated child admission is qualified.");
   }
   if (
     params.activeParentFork &&
@@ -713,8 +720,26 @@ async function createGatewaySessionInScope(
             return { ok: false, error: selectionError };
           }
         }
+        let requiredWorkerSelection: RequiredWorkerSelectionAdmission | undefined;
+        if (params.cfg.cloudWorkers?.requiredAgentDevices !== undefined) {
+          if (!assertPreparedTargetCurrent || target.agentId !== agentId) {
+            return invalidSessionRequest("Required persona session creation has no canonical retained roster target.");
+          }
+          if (existingEntry && (!target.readSource || target.readSource.agentId !== target.agentId || target.readSource.path !== target.storePath)) {
+            return invalidSessionRequest("Required persona existing session source is not canonical.");
+          }
+          requiredWorkerSelection = captureRequiredWorkerSelectionAdmission({
+            cfg: params.cfg,
+            getConfig: params.getCurrentConfig ?? getRuntimeConfig,
+            source: existingEntry
+              ? { kind: "existing", owner: { agentId: target.agentId, sessionKey: target.canonicalKey, storageOwnerAgentId: target.readSource!.agentId } }
+              : { kind: "new", rosterAgentId: agentId, canonicalKey: target.canonicalKey },
+            assertSource: assertPreparedTargetCurrent,
+          });
+        }
         const patched = await projectSessionsPatchEntry({
           cfg: params.cfg,
+          requiredWorkerSelection,
           existingEntry: targetEntry,
           validationSelection:
             currentParentSessionEntry &&
@@ -937,6 +962,7 @@ async function createGatewaySessionInScope(
         });
         const runtimeSelection = await prepareSessionCreateRuntimeSelection({
           request: params,
+          requiredWorkerSelection,
           operatorAuthority,
           agentId: target.agentId,
           sessionKey: target.canonicalKey,

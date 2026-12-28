@@ -2,6 +2,7 @@ import { z } from "zod";
 import { parseDurationMs } from "../cli/parse-duration.js";
 import { workerWorkspaceDurabilitySchema } from "../plugins/worker-retention.js";
 import { normalizeCloudRepo } from "./cloud-worker-project-profiles.js";
+import { validateRequiredAgentDeviceBindings } from "./required-agent-device-placement.js";
 import { validateProviderSettings } from "./provider-settings.js";
 import { projectConfigFieldMetadata } from "./schema.field-metadata.js";
 import { configUiMetadata } from "./zod-schema.sensitive.js";
@@ -73,8 +74,21 @@ const CloudWorkerProjectProfileSchema = CloudWorkerProfileIdSchema.register(conf
   help: "Cloud worker profile name used by default when a session worktree's origin matches this repository identity.",
 });
 
+/** Opt-in required persona device map. Interactive worker turns only. */
+export const RequiredAgentDevicesSchema = z
+  .record(
+    z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+    z.strictObject({
+      profileId: CloudWorkerProfileIdSchema,
+      deviceId: z.string().regex(/^[a-f0-9]{64}$/),
+    }),
+  )
+  .refine((value) => Object.keys(value).length > 0, "Required agent device map must not be empty");
+
 export const CloudWorkersConfigSchema = z
   .strictObject({
+    requiredAgentDevices: RequiredAgentDevicesSchema.optional(),
+    requiredAgentCronJobs: z.record(z.uuid(), z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/)).optional(),
     requiredProfile: CloudWorkerProfileIdSchema.optional().register(configUiMetadata, {
       label: "Required Worker Profile",
       help: "Require every session to execute on this worker profile. Sessions are placed automatically and cannot fall back to Gateway execution. Unavailable workers block turns, not Gateway startup.",
@@ -109,6 +123,27 @@ export const CloudWorkersConfigSchema = z
         label: "Cloud Worker Profiles",
         help: "Named cloud worker profiles. Each profile selects a worker provider registered by a plugin and carries provider-owned settings.",
       }),
+  })
+  .superRefine((value, context) => {
+    if (value.requiredAgentCronJobs !== undefined && (value.requiredAgentDevices === undefined || Object.values(value.requiredAgentCronJobs).some((id) => !Object.hasOwn(value.requiredAgentDevices!, id)))) {
+      context.addIssue({code:"custom", path:["requiredAgentCronJobs"], message:"Scheduled persona jobs require an exact mapped canonical owner."});
+    }
+    if (value.requiredAgentDevices !== undefined) {
+      if (value.requiredProfile !== undefined) {
+        context.addIssue({code:"custom",path:["requiredAgentDevices"],message:"Per-agent device bindings cannot coexist with the global required profile."});
+        return;
+      }
+      try {
+        validateRequiredAgentDeviceBindings(value.requiredAgentDevices, value.profiles ?? {});
+        for (const binding of Object.values(value.requiredAgentDevices)) {
+          if (value.profiles?.[binding.profileId]?.install !== "bundle") {
+            throw new Error("Required persona profiles must use the exact Gateway worker bundle.");
+          }
+        }
+      } catch (error) {
+        context.addIssue({code:"custom",path:["requiredAgentDevices"],message:error instanceof Error ? error.message : "Invalid required persona device bindings."});
+      }
+    }
   })
   .optional();
 

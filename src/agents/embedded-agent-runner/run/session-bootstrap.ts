@@ -6,6 +6,7 @@ import {
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import { assertRequiredWorkerSelection } from "../../../config/required-worker-profile.js";
+import { currentRequiredWorkerSessionOwner } from "../../session-placement-admission.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions.js";
 import { parseSqliteSessionFileMarker } from "../../../config/sessions/legacy-sqlite-marker.js";
 import {
@@ -239,7 +240,7 @@ export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInt
   const assertWorkerSelection = () =>
     assertRequiredWorkerSelection(paramsBase.config ?? {}, {
       agentRuntime: paramsBase.agentHarnessId ?? paramsBase.agentHarnessRuntimeOverride,
-    });
+    }, currentRequiredWorkerSessionOwner({ sessionId: paramsBase.sessionId, agentId: paramsBase.agentId, sessionKey: paramsBase.sessionKey }));
   const reader =
     paramsBase.sessionPersistence !== "detached"
       ? getReplyOperationSessionReader(paramsBase.replyOperation)

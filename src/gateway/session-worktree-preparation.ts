@@ -1,3 +1,4 @@
+import { hasRequiredWorkerPolicy } from "../config/required-worker-profile.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -228,7 +229,7 @@ function isSessionSetupOperator(params: SessionSetupCaller, repositoryOnly = fal
   return (
     (!authority || (authority.grant.owner && !authority.signal?.aborted)) &&
     (!client || (!client.invalidated && !client.connectionSignal?.aborted)) &&
-    !getCurrentConfig().cloudWorkers?.requiredProfile &&
+    !hasRequiredWorkerPolicy(getCurrentConfig()) &&
     (client ? client.connect.scopes : authority?.scopes)?.includes(ADMIN_SCOPE) === true
   );
 }

@@ -517,6 +517,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
       const includeCurrentPreparedDetails =
         includePreparedDetails &&
         authorizeOperatorScopesForRequiredScope(ADMIN_SCOPE, client?.connect.scopes ?? []).allowed;
+      const mapped = context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined;
       const summarizedAtMs = Date.now();
       environments.push(
         ...workers.map((record) =>
@@ -531,12 +532,12 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         true,
         {
           environments: [...environments, ...unreadable],
-          ...(profiles.length > 0 ? { dispatchableProfileIds } : {}),
-          ...(suggestedProfile ? { suggestedProfile } : {}),
-          ...(context.getRuntimeConfig().cloudWorkers?.requiredProfile
+          ...(!mapped && profiles.length > 0 ? { dispatchableProfileIds } : {}),
+          ...(!mapped && suggestedProfile ? { suggestedProfile } : {}),
+          ...(!mapped && context.getRuntimeConfig().cloudWorkers?.requiredProfile
             ? { requiredProfile: context.getRuntimeConfig().cloudWorkers?.requiredProfile }
             : {}),
-          ...(profiles.length > 0
+          ...(!mapped && profiles.length > 0
             ? {
                 profiles: includeCurrentPreparedDetails
                   ? profiles.map((profile) => ({
@@ -548,7 +549,7 @@ export const environmentsHandlers: GatewayRequestHandlers = {
                   : profiles,
               }
             : {}),
-          ...(includeCurrentPreparedDetails && preparedPool ? { preparedPool } : {}),
+          ...(!mapped && includeCurrentPreparedDetails && preparedPool ? { preparedPool } : {}),
         },
         undefined,
       );

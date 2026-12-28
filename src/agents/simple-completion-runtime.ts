@@ -1,3 +1,4 @@
+import { assertMappedWorkerInferenceAuthority } from "./required-worker-inference-authority.js";
 import { prepareModelForSimpleCompletion } from "@openclaw/ai/transports";
 import { requiredWorkerHelperError } from "../config/required-worker-profile.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -91,10 +92,18 @@ function resolveSimpleCompletionWorkerBlock(
   params: PrepareSimpleCompletionModelParams,
   runtime: PreparedModelRuntimeSnapshot,
 ) {
-  return (
-    requiredWorkerHelperError(runtime.config, Boolean(params.workerInferenceAuthority)) ??
-    requiredWorkerHelperError(params.cfg ?? {}, Boolean(params.workerInferenceAuthority))
-  );
+  const configs = [runtime.config, params.cfg ?? {}];
+  for (const config of configs) {
+    if (config.cloudWorkers?.requiredAgentDevices !== undefined &&
+        assertMappedWorkerInferenceAuthority(params.workerInferenceAuthority?.mapped, config, params.agentId)) {
+      continue;
+    }
+    const refused = requiredWorkerHelperError(config, Boolean(params.workerInferenceAuthority));
+    if (refused) {
+      return refused;
+    }
+  }
+  return undefined;
 }
 
 export async function prepareSimpleCompletionModel(

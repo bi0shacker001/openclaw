@@ -292,7 +292,7 @@ export class DraftPlaceState {
 
   get cloudProfileId(): string {
     return this.requiredPlacement
-      ? this.gateway.requiredProfile!
+      ? this.gateway.requiredProfile ?? ""
       : this.hostedEnvironment
         ? ""
         : this.selection.cloudProfileId;

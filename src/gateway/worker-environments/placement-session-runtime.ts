@@ -1,3 +1,4 @@
+import { hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import { resolveEffectiveAgentDir } from "../../agents/agent-scope-config.js";
 import { resolveSharedAuthStoreOwnershipAsync } from "../../agents/auth-profiles/path-resolve.async.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
@@ -228,7 +229,7 @@ export function resolveWorkerPlacementModelRuntime(
   },
 ): string {
   const sessionRuntimeOverride = resolveSessionRuntimeOverrideForProvider(params);
-  if (params.cfg.cloudWorkers?.requiredProfile) {
+  if (hasRequiredWorkerPolicy(params.cfg)) {
     return "openclaw";
   }
   const pinnedHarnessId = resolveSessionPinnedHarnessId(params.entry);

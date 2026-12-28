@@ -1,6 +1,6 @@
 import { readRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { assertParticipationWorkerExecution } from "../../agents/participation-ceiling.js";
-import { withRequiredSessionPlacement } from "../../agents/session-placement-admission.js";
+import { captureRequiredWorkerSessionOwner, withRequiredSessionPlacement } from "../../agents/session-placement-admission.js";
 import type {
   PreparedSessionPlacementSandbox,
   SessionPlacementAdmissionProvider,
@@ -367,11 +367,16 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 turnClaim.sessionId,
               );
               placementReadCleanup.defer(placementRead.release);
+              // Pin the actual paired transport connection and generation before the
+              // first admitted execution step; recheck throughout the launch/turn.
+              const assertRequiredOwner = captureRequiredWorkerSessionOwner(placement);
+              const assertRequiredTransport = await requiredAdmission.captureTransport(placement);
               const readPreparedPlacement = (assertAdmission: () => void) => {
                 turn.abortSignal?.throwIfAborted();
                 assertAdmission();
                 const preparedPlacement = placementRead.current();
-                requiredAdmission.assertCurrent(preparedPlacement);
+                requiredAdmission.assertCurrent(preparedPlacement, assertRequiredOwner);
+                assertRequiredTransport();
                 if (
                   preparedPlacement?.state !== "active" ||
                   preparedPlacement.executionMode !== placement.executionMode ||

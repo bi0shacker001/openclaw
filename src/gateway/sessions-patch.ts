@@ -1,3 +1,4 @@
+import type { RequiredWorkerSelectionAdmission } from "../config/required-worker-selection-admission.js";
 import { randomUUID } from "node:crypto";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -107,6 +108,7 @@ import { resolveSessionPatchThinkingProfile } from "./sessions-patch-thinking.js
 
 type SessionPatchProjectionParams = {
   cfg: OpenClawConfig;
+  requiredWorkerSelection?: RequiredWorkerSelectionAdmission;
   creation?: { via: SessionCreatedVia; actor?: SessionEntry["createdActor"] };
   existingEntry?: SessionEntry;
   validationSelection?: ReturnType<typeof inheritSessionSelection>;

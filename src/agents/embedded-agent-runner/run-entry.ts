@@ -1,6 +1,6 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { formatThinkingLevelClampNotice } from "../../auto-reply/thinking.shared.js";
-import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
+import { assertRequiredWorkerSelection, hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { buildGenericCliContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import {
@@ -45,6 +45,7 @@ import { withAgentPromptProjects } from "../prompt-projects.js";
 import { settleFailedRequesterRun, settleRequesterRun } from "../requester-run-settlement.js";
 import { resolveAgentRunAbortLifecycleFields } from "../run-termination.js";
 import {
+  currentRequiredWorkerSessionOwner,
   resolveSessionPlacementRuntimeOverride,
   withRequiredSessionPlacement,
 } from "../session-placement-admission.js";
@@ -107,12 +108,13 @@ export async function runEmbeddedAgentEntry<T extends EmbeddedAgentRunResult>(
     abortSignal: params.abortSignal,
   };
   try {
-    assertRequiredWorkerSelection(params.selection.cfg, {
-      agentRuntime: params.harness.resolveRuntimeOverride(
-        params.selection.provider,
-        params.selection.model,
-      ),
-    });
+    const requestedRuntime = params.harness.resolveRuntimeOverride(params.selection.provider, params.selection.model);
+    const mapped = params.selection.cfg.cloudWorkers?.requiredAgentDevices !== undefined;
+    if (!mapped) {
+      assertRequiredWorkerSelection(params.selection.cfg, { agentRuntime: requestedRuntime });
+    } else if (requestedRuntime && !["openclaw", "auto", "default"].includes(requestedRuntime)) {
+      throw new Error("Required persona sessions must use OpenClaw worker runtime.");
+    }
     const result = await withRequiredSessionPlacement(
       params.identity,
       {
@@ -120,7 +122,12 @@ export async function runEmbeddedAgentEntry<T extends EmbeddedAgentRunResult>(
         assertCurrent: admission?.assertSourceCurrent,
         signal: params.abortSignal,
       },
-      () => withAgentPromptProjects(() => runEmbeddedAgentEntryInternal(params)),
+      () => {
+        if (mapped) {
+          assertRequiredWorkerSelection(params.selection.cfg, { agentRuntime: requestedRuntime }, currentRequiredWorkerSessionOwner(params.identity));
+        }
+        return withAgentPromptProjects(() => runEmbeddedAgentEntryInternal(params));
+      },
     );
     await settleRequesterRun(requester, result.result, () => admission?.assertSourceCurrent());
     return result;
@@ -200,9 +207,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   });
   const resolveRuntimeOverride = (provider: string, model: string) => {
     const requestedRuntime = params.harness.resolveRuntimeOverride(provider, model);
-    assertRequiredWorkerSelection(params.selection.cfg, { agentRuntime: requestedRuntime });
+    assertRequiredWorkerSelection(params.selection.cfg, { agentRuntime: requestedRuntime }, currentRequiredWorkerSessionOwner(params.identity));
     const policy = resolveAgentHarnessPolicy(harnessContext(provider, model));
-    if (params.selection.cfg.cloudWorkers?.requiredProfile) {
+    if (hasRequiredWorkerPolicy(params.selection.cfg)) {
       return policy.runtime;
     }
     if (

@@ -3,6 +3,7 @@ import { resolveConfiguredGitHubToolIdentity } from "../agents/github-tool-ident
 import type { SessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import { installSessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { hasRequiredWorkerPolicy } from "../config/required-worker-profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
@@ -45,6 +46,7 @@ import {
 import { recoverGatewayWorkerPlacementWorkspaces } from "./server-worker-placement-workspace-recovery.js";
 import { createRepositoryGatewayMovePreparation } from "./session-repository-materialization.js";
 import { createDevicePlacementAuthority } from "./worker-environments/device-placement-eligibility.js";
+import { captureRequiredDeviceTransportProof } from "./worker-environments/required-device-transport.js";
 import { getNodeBundleTunnelDeviceId } from "./worker-environments/node-carrier-binding.js";
 import {
   createNodeWorkspaceRetainCoordinator,
@@ -314,7 +316,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
   const withRequiredSession: SessionPlacementAdmissionProvider["withRequiredSession"] = async (
     ...args
   ) => {
-    if (!getRuntimeConfig().cloudWorkers?.requiredProfile) {
+    if (!hasRequiredWorkerPolicy(getRuntimeConfig())) {
       return await args[1](() => {});
     }
     const { createRequiredWorkerSessionPreparation } = await loadRequiredWorkerPreparation();
@@ -363,6 +365,17 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
   });
   const admissionProvider = createWorkerSessionTurnPlacementProvider({
     withRequiredSession,
+    captureRequiredDeviceTransport: async (requiredDeviceId) => {
+      const transport = nodeWorkerSupervisorTransport;
+      if (!transport) {
+        throw new Error("Required persona signed node transport is unavailable");
+      }
+      return await captureRequiredDeviceTransportProof({
+        requiredDeviceId,
+        getCurrentNode: (deviceId) => transport.getCurrentNode(deviceId),
+        isCurrent: (proof) => nodeWorkerSupervisorTransport === transport && transport.isCurrent(proof),
+      });
+    },
     environments: params.environments,
     placements: params.placements,
     resolveWorkspace,

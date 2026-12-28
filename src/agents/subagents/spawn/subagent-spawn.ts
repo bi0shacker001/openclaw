@@ -1,3 +1,4 @@
+import { getRuntimeConfig } from "../../../config/config.js";
 import { isAcpRuntimeSpawnAvailable } from "../../../acp/runtime/availability.js";
 import { isExecutionIdentityCollectionEnabled } from "../../../audit/audit-config.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
@@ -71,6 +72,9 @@ export async function spawnSubagentDirect(
   input: SpawnSubagentParams,
   context: SpawnSubagentContext,
 ): Promise<SpawnSubagentResult> {
+  if (getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined) {
+    return { status: "error", error: "Child-agent spawning is unavailable until exact persona device inheritance and child admission are qualified." };
+  }
   const { params, ctx, profileReceipt, systemPrompt } = applySubagentProfile(input, context);
   let assertDelegationCurrent: (() => void) | undefined;
   const assertActive = composeSessionSourceAssertion([ctx.assertActive], (assertSource) => {

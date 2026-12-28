@@ -67,6 +67,12 @@ export async function recoverPendingWorkspaceResults(
   environmentId?: string,
 ): Promise<Set<string>> {
   const { environments, failure, placements } = deps;
+  if (getRuntimeConfig().cloudWorkers?.requiredAgentDevices !== undefined && projection.pendingResults.size > 0) {
+    // Persisted result recovery is not yet admitted under the exact canonical
+    // owner and device lease. Preserve all artifacts; do not export, delete,
+    // reconcile, or move a result under an unauthenticated persona context.
+    throw new Error("Persona pending result recovery held until canonical device admission is available.");
+  }
   const prepareGatewayMove = createPendingGatewayMovePreparation(deps);
   const destroyPendingEnvironment = async (
     placement: WorkerOwnedPendingPlacement,

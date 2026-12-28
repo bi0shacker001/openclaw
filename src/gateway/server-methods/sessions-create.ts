@@ -136,11 +136,25 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     }
     const { message: initialMessage, task, ...creationParams } = params;
     const p = { ...structuredClone(creationParams), message: initialMessage, task };
-    const requiredWorker = prepareRequiredWorkerSessionCreate(p, context.getRuntimeConfig());
+    const initialCreationCfg = context.getRuntimeConfig();
+    // The staged map must resolve canonical roster ownership before any worktree
+    // mutation. Scalar-only deployments retain the existing selection ordering.
+    const candidateOwner = initialCreationCfg.cloudWorkers?.requiredAgentDevices !== undefined
+      ? resolveSessionCreateAgentId(initialCreationCfg, {
+          key: normalizeOptionalString(p.key),
+          agentId: p.agentId,
+          parentSessionKey: normalizeOptionalString(p.parentSessionKey),
+        })
+      : undefined;
+    if (candidateOwner && !candidateOwner.ok) {
+      return respond(false, undefined, candidateOwner.error);
+    }
+    const candidateAgentId = candidateOwner?.agentId;
+    const requiredWorker = prepareRequiredWorkerSessionCreate(p, initialCreationCfg, candidateAgentId);
     if (requiredWorker.error) {
       return respond(false, undefined, requiredWorker.error);
     }
-    const { requiredProfile, automaticEmptyWorkspace } = requiredWorker;
+    const { requiredProfile, requiredDeviceId, automaticEmptyWorkspace } = requiredWorker;
     const requestAuthority = readGatewayRequestMutationAuthority(options);
     const getCurrentConfig = context.getRuntimeConfig;
     const requestingOperatorProfileId = client?.authenticatedUserProfile?.profileId;
@@ -221,7 +235,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     const assertSessionCreateCurrent = Object.assign(
       bindGatewayDeviceRevocation(() => {
         requestAuthority.assertCurrent();
-        assertRequiredWorkerSessionCreateCurrent(getCurrentConfig(), requiredProfile, p);
+        assertRequiredWorkerSessionCreateCurrent(getCurrentConfig(), requiredProfile, p, candidateAgentId, requiredDeviceId);
         sessionMutationAuthorization?.assertCurrent();
         assertPreparedSkillLibrarySelection(sessionCreation.skillLibrarySelections);
       }, hasCurrentClientAuthority),
@@ -263,6 +277,9 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     });
     if (!explicitlyRequestedAgent.ok) {
       return respond(false, undefined, explicitlyRequestedAgent.error);
+    }
+    if (candidateAgentId !== undefined && explicitlyRequestedAgent.agentId !== candidateAgentId) {
+      return respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "Persona creation owner changed during preparation; retry."));
     }
     const catalogTarget = catalogId
       ? resolveRegisteredCatalogCreateTarget(catalogId, explicitlyRequestedAgent.agentId, cfg)

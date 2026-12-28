@@ -1,4 +1,5 @@
 import { getRuntimeConfig } from "../../config/config.js";
+import { captureRequiredDeviceDispatchOwner } from "./required-device-dispatch-scope.js";
 import { assertRequiredWorkerMove } from "../../config/required-worker-profile.js";
 import { composePlacementAuthorization } from "./placement-authorization.js";
 import type {
@@ -96,9 +97,12 @@ export function createWorkerPlacementMoveService(options: {
     authorize?: WorkerPlacementAuthorization,
     signal?: AbortSignal,
   ): Promise<WorkerMovePlacement> => {
+    const assertOwner = captureRequiredDeviceDispatchOwner(request);
     const assertCurrent = composePlacementAuthorization(authorize, () => {
       signal?.throwIfAborted();
-      assertRequiredWorkerMove(getRuntimeConfig(), request.target);
+      assertRequiredWorkerMove(
+        getRuntimeConfig(), request.target, assertOwner(),
+      );
     });
     let intent: WorkerPlacementMoveIntent | undefined;
     let local: WorkerReclaimPlacement | undefined;

@@ -26,6 +26,7 @@ export type DraftPreferenceOptions = {
 
 export type DraftGatewayCallbacks = DraftPreferenceOptions & {
   readAgents: () => ApplicationContext["agents"] | undefined;
+  readAgentId?: () => string | undefined;
   changed: () => void;
   updateComplete: () => Promise<unknown>;
   onInvalidate: (resetHostSelection: boolean, outcome: SubmissionOutcomeReason) => void;

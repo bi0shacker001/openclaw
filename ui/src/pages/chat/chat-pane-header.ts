@@ -360,6 +360,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const placement = resolveChatPanePlacement({
       gatewaySnapshot: this.context.gateway.snapshot,
       requiredProfile: this.context.agents.state.agentsList?.sessionPlacement?.requiredProfile?.id,
+      mappedPlacement: this.context.agents.state.agentsList?.sessionPlacement?.requiredAgentProfiles !== undefined,
       movingKey: headerState.placementMovingKey,
       reclaimingKey: headerState.placementReclaimingKey,
       restartingKey: headerState.placementRestartingKey,

@@ -1,3 +1,4 @@
+import { validateRequiredAgentDeviceBindings } from "../../config/required-agent-device-placement.js";
 import {
   GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_IDS,
@@ -94,13 +95,34 @@ export const agentListHandlers: GatewayRequestHandlers = {
         policyConfig: context.getCommittedRuntimeConfig?.() ?? currentConfig,
         client,
       });
+      const requiredMap = currentConfig.cloudWorkers?.requiredAgentDevices;
+      const requiredProfiles = currentConfig.cloudWorkers?.profiles ?? {};
+      if (params.includeSessionPlacement === true && requiredMap !== undefined) {
+        validateRequiredAgentDeviceBindings(requiredMap, requiredProfiles);
+      }
+      const mappedPolicy =
+        params.includeSessionPlacement === true && requiredMap !== undefined
+          ? {
+              requiredAgentProfiles: Object.fromEntries(agents.flatMap((agent) => {
+                if (!Object.hasOwn(requiredMap, agent.id)) return [];
+                const binding = requiredMap[agent.id]!;
+                const profile = requiredProfiles[binding.profileId]!;
+                return [[agent.id, {
+                  id: binding.profileId,
+                  providerId: profile.provider,
+                  executionModes: context.workerEnvironmentService?.supportsExecutionMode(binding.profileId, "worker-turn") === true
+                    ? ["worker-turn" as const] : [],
+                }]];
+              })),
+            }
+          : undefined;
       const required = currentConfig.cloudWorkers?.requiredProfile;
       const profile = required ? currentConfig.cloudWorkers?.profiles?.[required] : undefined;
       const projected =
         params.includeSessionPlacement === true
           ? {
               ...result,
-              sessionPlacement: {
+              sessionPlacement: mappedPolicy ?? {
                 ...(dispatchableWorkerProfileIds(listWorkerProfiles(context), {
                   context,
                   client,

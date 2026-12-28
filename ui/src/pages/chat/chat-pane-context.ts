@@ -107,6 +107,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     return resolvePlacementComposer({
       gatewaySnapshot: this.context.gateway.snapshot,
       requiredProfile: this.context.agents.state.agentsList?.sessionPlacement?.requiredProfile?.id,
+      mappedPlacement: this.context.agents.state.agentsList?.sessionPlacement?.requiredAgentProfiles !== undefined,
       movingKey: this.headerPresentation.placementMovingKey,
       reclaimingKey: this.headerPresentation.placementReclaimingKey,
       restartingKey: this.headerPresentation.placementRestartingKey,
@@ -145,7 +146,7 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
     machineName?: string,
   ): Promise<void> {
     const scope = this.captureConnectionScope();
-    if (!scope) {
+    if (!scope || scope.context.agents.state.agentsList?.sessionPlacement?.requiredAgentProfiles !== undefined) {
       return;
     }
     const pendingProperty = {

@@ -379,7 +379,7 @@ export async function startSessionPlacementInitialTurn(
     params.target.kind === "profile" && params.target.required ? params.target : undefined;
   if (params.mode !== "resend" && requiredTarget) {
     try {
-      const policyRequest = readSessionPlacementPolicy(client);
+      const policyRequest = readSessionPlacementPolicy(client, params.agentId);
       initialPlacement = readPlacement(requests, params.key);
       const policy = await policyRequest;
       if (!isCurrent()) {

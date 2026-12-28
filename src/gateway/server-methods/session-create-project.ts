@@ -1,3 +1,4 @@
+import { hasRequiredWorkerPolicy } from "../../config/required-worker-profile.js";
 import { isDeepStrictEqual } from "node:util";
 import { ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
@@ -315,7 +316,7 @@ export function prepareSessionWorkspace(params: {
             );
           }
         : undefined,
-    onPromptReady: session.cfg.cloudWorkers?.requiredProfile
+    onPromptReady: hasRequiredWorkerPolicy(session.cfg)
       ? undefined
       : () => promptReady.resolve(),
   });
