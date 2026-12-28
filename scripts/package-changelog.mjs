@@ -21,6 +21,7 @@ const PRERELEASE_VERSION_PATTERN =
   /^([0-9]{4}\.[1-9][0-9]*\.[1-9][0-9]*)-(?:alpha|beta)\.[1-9][0-9]*$/u;
 
 function resolvePackageChangelogVersions(packageVersion, options = {}) {
+  packageVersion = packageVersion.replace(/-omw\.[1-9][0-9]*$/u, "");
   const match = RELEASE_VERSION_PATTERN.exec(packageVersion);
   if (!match) {
     throw new Error(
