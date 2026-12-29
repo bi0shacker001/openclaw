@@ -136,11 +136,28 @@ export function createDeviceWorkerRuntime(options: DeviceWorkerRuntimeOptions) {
       persona && bindings && Object.hasOwn(bindings, persona.agentId)
         ? bindings[persona.agentId]
         : undefined;
-    const unboundManaged =
+    const managedBindingsForDevice = bindings
+      ? Object.entries(bindings).filter(
+          ([, candidate]) => candidate.workerType === "managed" && candidate.deviceId === deviceId,
+        )
+      : [];
+    const selfDeclaredUnbound =
       persona?.workerType === "managed" &&
       (binding?.workerType !== "managed" ||
         binding.deviceId !== deviceId ||
         binding.workspacePath !== persona.workspacePath);
+    // A configured managed binding for this device requires exactly one, and
+    // that one must match the current live managed persona exactly.
+    const configuredManagedMismatch =
+      managedBindingsForDevice.length > 0 &&
+      (managedBindingsForDevice.length !== 1 ||
+        managedBindingsForDevice.some(
+          ([agentId, candidate]) =>
+            persona?.workerType !== "managed" ||
+            persona.agentId !== agentId ||
+            persona.workspacePath !== candidate.workspacePath,
+        ));
+    const unboundManaged = selfDeclaredUnbound || configuredManagedMismatch;
     const unavailableReason = !hasPairedNodeRole(paired)
       ? "unpaired"
       : !current
