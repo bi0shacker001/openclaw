@@ -60,6 +60,10 @@ import {
   setNodeHostLauncherRestartArguments,
   watchNodeHostParentStdin,
 } from "./launcher-client.js";
+import {
+  resolveManagedGatewayLaunch,
+  startManagedGatewayProcess,
+} from "./managed-gateway-process.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import {
   dialableNodeHostOpenClawIdTarget,
@@ -188,6 +192,11 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   const workSignal = getAsyncWorkSignal();
   if (workSignal?.aborted) {
     return;
+  }
+  // Validate the service-owned opt-in before any node state is touched.
+  const managedGatewayLaunch = resolveManagedGatewayLaunch();
+  if (managedGatewayLaunch && (opts.ephemeral || opts.stopAfterFirstConnect)) {
+    throw new Error("A managed Gateway process requires a long-running, persistent node host");
   }
   const { initializeSqliteRuntimeCapabilities } = await import("../infra/bun-sqlite-library.js");
   await initializeSqliteRuntimeCapabilities();
@@ -711,6 +720,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   }
 
   let stopping = false;
+  let managedGatewayStart: ReturnType<typeof startManagedGatewayProcess> | undefined;
   const { promise: stopped, resolve: resolveStopped } = createDeferredCore();
   const lifetimeInterval = setInterval(() => {}, 1_000_000);
   let stopWatchingParent = () => {};
@@ -727,7 +737,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       await autoUpdateStart?.catch(() => undefined);
       await autoUpdater?.stop();
       const failures: unknown[] = [];
+      // A start still in flight is awaited so a spawned child can never outlive shutdown.
+      const managedGateway = await managedGatewayStart?.catch(() => undefined);
       for (const close of [
+        () => managedGateway?.stop(),
         () => client.stop(),
         () => activeRuntime.close(),
         () => tunnel?.close(),
@@ -773,6 +786,32 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   if (workSignal?.aborted) {
     await finish(0);
     return;
+  }
+
+  // Started exactly once. A running process is not Gateway readiness and implies nothing about routing.
+  if (managedGatewayLaunch) {
+    managedGatewayStart = startManagedGatewayProcess({
+      launch: managedGatewayLaunch,
+      onUnexpectedExit: (error) => {
+        writeStderrLine(`node host managed Gateway process failed: ${formatErrorMessage(error)}`);
+        void finish(1);
+      },
+    });
+    try {
+      await managedGatewayStart;
+    } catch (error) {
+      if (stopping) {
+        await stopped;
+        return;
+      }
+      removeSignalHandlers();
+      await stopClientAndMcp();
+      throw error;
+    }
+    if (stopping) {
+      await stopped;
+      return;
+    }
   }
 
   const readinessPromise = startGatewayClientWhenEventLoopReady(client);
