@@ -82,5 +82,16 @@ update policy, verified package preparation, idle handoff and launcher
 rollback. An accepted update can finish during a disconnected Gateway; the
 node reports its recorded result when it reconnects. A node that cannot
 connect to its parent at all has to be recovered on the host. The connected node catalog reports its managed agent ID. This mode
-uses the existing node-host worker runtime; it is not yet an independent
-subordinate Gateway or a shared-filesystem service.
+uses the existing node-host worker runtime by default.
+
+To additionally run a separate subordinate Gateway, set
+`OPENCLAW_MANAGED_GATEWAY_PROFILE=<name>` in the same managed persona service
+environment. Prepare that nondefault native OpenClaw profile under the existing
+service account with its own state, Gateway configuration, authentication, and
+unused port. The child uses the node's installed release, binds only to loopback
+with Tailscale exposure disabled, and does not inherit the parent Gateway
+credentials. The node owns child startup, shutdown and package update restart;
+reconnecting to the parent does not start a second child. Unconfigured profiles
+and port collisions fail normally. This enables local Gateway lifecycle only;
+parent session discovery/routing and controlled resource sharing require the
+parent-node bridge and are not provided by this setting.
