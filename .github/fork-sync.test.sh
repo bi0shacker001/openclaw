@@ -20,9 +20,13 @@ change() {
 }
 echo '{"version":"2026.12.24-beta.3"}' > package.json
 git add package.json
-base=$(change shared base)
+change shared base
+change covered covered-base
+change removed removed-base
+base=$(change rename-from rename-base)
 git switch -qc baseline
-base=$(change baseline original)
+change baseline original
+
 git clone -q --bare . ../fork
 git switch -q main
 first=$(change first one)
@@ -30,6 +34,14 @@ conflict=$(change shared two)
 dependent=$(change shared three)
 later=$(change independent four)
 same=$(change same five)
+covered=$(change covered intermediate)
+change covered final
+removed=$(change removed intermediate)
+git rm -q removed
+git commit -qm deleted
+git mv rename-from rename-to
+git commit -qm renamed
+renamed=$(git rev-parse HEAD)
 git commit -q --allow-empty -m empty
 empty=$(git rev-parse HEAD)
 git switch -qc side
@@ -52,6 +64,11 @@ git clone -q fork runner
 cd runner
 git switch -qc omw/develop
 change same five
+change covered final
+git rm -q removed
+git commit -qm deleted
+git mv rename-from rename-to
+git commit -qm renamed
 fork=$(change shared fork)
 git push -q origin HEAD
 git checkout -q --detach
@@ -74,6 +91,10 @@ test "$(cat independent)" = four
 test "$(cat side)" = six
 test "$(cat special)" = nine
 test "$(cat after)" = eleven
+test "$(cat covered)" = final
+test ! -e removed
+test ! -e rename-from
+test "$(cat rename-to)" = rename-base
 test -e .github/fork-sync.py
 git log --format=%B | grep -F "Upstream-Commit: $special"
 test ! -e .github/workflows/test.yml
@@ -83,17 +104,25 @@ git log --format=%B | grep -F "$later"
 state | python3 -c '
 import json,sys,subprocess
 s=json.load(sys.stdin)
-c,d,m,w,same,empty,merge,first,base=sys.argv[1:]
+c,d,m,w,same,empty,merge,first,base,covered,removed=sys.argv[1:]
 assert s["complete"] and s["beta"].startswith("2026.12.24-beta.")
 assert s["pending"]=={c:"conflict",d:"conflict",w:"workflow-permission"}
 r=s["results"]
 assert (r[same],r[empty],r[merge])==("already-applied","empty","merge-parents")
+assert r[covered] == r[removed] == "already-at-upstream-tip"
 builds=json.loads(open("../out").readline().split("=",1)[1])
 assert builds==subprocess.check_output(["git","rev-list","--reverse",base+"..HEAD"],text=True).split()
 assert r[m] in builds
 assert builds[0]==r[first] and builds[-1]==s["tip"]
-' "$conflict" "$dependent" "$special" "$workflow" "$same" "$empty" "$merge" "$first" "$fork"
+' "$conflict" "$dependent" "$special" "$workflow" "$same" "$empty" "$merge" "$first" "$fork" "$covered" "$removed"
 test -z "$(git --git-dir=../fork ls-tree omw/sync-state)"
+python3 - "$tmp/trusted.py" "$renamed" <<'PYTEST'
+import json,runpy,subprocess,sys
+scope=runpy.run_path(sys.argv[1]); judge=scope["already_at_upstream_tip"]
+state=json.loads(subprocess.check_output(["git","--git-dir=../fork","log","-1","--format=%B","omw/sync-state"],text=True))
+sha=sys.argv[2]; parents=subprocess.check_output(["git","show","-s","--format=%P",sha],text=True).split()
+assert judge(sha,parents,state["upstream"])
+PYTEST
 before=$(state)
 sync_run
 test ! -s "$GITHUB_OUTPUT"

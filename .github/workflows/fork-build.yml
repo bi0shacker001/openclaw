@@ -9,7 +9,7 @@ on:
         type: boolean
         default: false
   schedule:
-    - cron: '43 * * * *'
+    - cron: '47 * * * *'
 
 permissions:
   contents: read
@@ -41,7 +41,7 @@ jobs:
           beta=$(curl -fsS --retry 3 https://registry.npmjs.org/-/package/openclaw/dist-tags | jq -er .beta)
           [[ "$beta" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
           gh api "repos/openclaw/openclaw/releases/tags/v$beta" --jq '.prerelease and (.draft | not)' | grep -qx true
-          git cat-file blob 045415d75f1d2c707ed174bf4af4949e05c1a4d7 | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git "$beta"
+          git cat-file blob 2aaf7ce1d84b46faf96c7efcb48bef4e42c9f3dc | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git "$beta"
 
   revisions:
     needs: sync
