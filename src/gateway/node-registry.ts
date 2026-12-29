@@ -528,7 +528,10 @@ export class NodeRegistry {
     } else {
       this.eventTransportsByConn.delete(client.connId);
     }
-    settleNodeUpdateOnConnect(this, nodeId, session.version);
+    const exactManagedUpdate = Object.values(
+      this.committedConfig?.cloudWorkers?.requiredAgentDevices ?? {},
+    ).some((binding) => binding.workerType === "managed" && binding.deviceId === nodeId);
+    settleNodeUpdateOnConnect(this, nodeId, session.version, exactManagedUpdate);
     this.refreshSessionPolicy(session);
     if (previousSession) {
       this.hostStatsCheckpoints.forget(previousSession);
