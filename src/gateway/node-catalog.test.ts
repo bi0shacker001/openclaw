@@ -594,3 +594,28 @@ it("reports requester Stop only when supervisor and installed bundle agree", asy
   fixture.registry.unregister(expectDefined(fixture.sessions[0], "live node").connId);
   expect((await fixture.read()).nodes[0]?.workerHost).toBeUndefined();
 });
+
+it("reports a connected managed worker and invalidates its proof if it changes type", async () => {
+  const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
+  const node = expectDefined(fixture.sessions[0], "live node");
+  const persona = { agentId: "example", workspacePath: "/data/example" };
+  await publishRunner(fixture, {
+    enabled: true,
+    capacity: { total: 1, available: 1 },
+    persona: { ...persona, workerType: "managed" },
+  });
+  const transport = getNodeWorkerSupervisorTransport(fixture.registry);
+  const proof = expectDefined(await transport.getCurrentNode(node.nodeId), "managed runner proof");
+  expect(transport.isCurrent(proof)).toBe(true);
+  expect((await fixture.read()).nodes[0]?.workerHost?.managedAgentId).toBe("example");
+  expect((await fixture.read()).nodes[0]?.workerHost).not.toHaveProperty("workspacePath");
+  await publishRunner(fixture, {
+    enabled: true,
+    capacity: { total: 1, available: 1 },
+    persona: { ...persona, workerType: "persona" },
+  });
+  expect(transport.isCurrent(proof)).toBe(false);
+  expect((await fixture.read()).nodes[0]?.workerHost?.managedAgentId).toBeUndefined();
+  fixture.registry.unregister(node.connId);
+  expect((await fixture.read()).nodes[0]?.workerHost).toBeUndefined();
+});

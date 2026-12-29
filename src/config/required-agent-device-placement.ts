@@ -6,7 +6,7 @@ import { RequiredWorkerProfileError } from "./required-worker-profile-error.js";
  * client/model-supplied owner or a display-name/device selector.
  */
 export type RequiredAgentDeviceBinding = Readonly<{
-  workerType?: "persona";
+  workerType?: "persona" | "managed";
   profileId: string;
   deviceId: string;
   workspacePath?: string;
@@ -90,7 +90,8 @@ function validateBinding(
   if (
     !binding ||
     (binding.workerType !== undefined &&
-      (binding.workerType !== "persona" || !binding.workspacePath)) ||
+      ((binding.workerType !== "persona" && binding.workerType !== "managed") ||
+        !binding.workspacePath)) ||
     typeof binding.profileId !== "string" ||
     !binding.profileId ||
     binding.profileId !== binding.profileId.trim() ||

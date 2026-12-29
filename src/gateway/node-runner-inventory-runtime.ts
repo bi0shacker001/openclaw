@@ -197,6 +197,7 @@ export function collectNodeRunnerCatalogState(params: {
 }) {
   const sessionHostNodeIds = new Set<string>();
   const deviceFolderNodeIds = new Set<string>();
+  const managedAgentByNodeId = new Map<string, string>();
   const requesterProcessStopByNodeId = new Map<string, boolean>();
   const issuesByNodeId = new Map<string, NodeRunnerInventoryIssue[]>();
   const workerSlotsByNodeId = new Map<string, NodeWorkerCapacitySnapshot>();
@@ -210,6 +211,9 @@ export function collectNodeRunnerCatalogState(params: {
     const proof = resolveNodeWorkerSupervisorState(current, state.runnerInventoryByConn);
     if (proof && proof.pairingGeneration === node.pairingGeneration) {
       sessionHostNodeIds.add(node.nodeId);
+      if (proof.workerHost.persona?.workerType === "managed") {
+        managedAgentByNodeId.set(node.nodeId, proof.workerHost.persona.agentId);
+      }
       const installed = state.bundleStatusByConn.get(node.connId);
       requesterProcessStopByNodeId.set(
         node.nodeId,
@@ -242,6 +246,7 @@ export function collectNodeRunnerCatalogState(params: {
     }
   }
   return {
+    managedAgentByNodeId,
     sessionHostNodeIds,
     deviceFolderNodeIds,
     requesterProcessStopByNodeId,
@@ -350,6 +355,7 @@ export function isNodeWorkerSupervisorProofCurrent(
   return (
     current?.pairingIdentity === proof.pairingIdentity &&
     current.pairingGeneration === proof.pairingGeneration &&
+    current.workerHost.persona?.workerType === proof.workerHost.persona?.workerType &&
     current.workerHost.persona?.agentId === proof.workerHost.persona?.agentId &&
     current.workerHost.persona?.workspacePath === proof.workerHost.persona?.workspacePath &&
     current.clientId === proof.clientId &&

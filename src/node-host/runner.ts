@@ -678,6 +678,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       if (!autoUpdateAbort.signal.aborted) {
         autoUpdater = startNodeHostAutoUpdate({
           runtime: activeRuntime,
+          managed: activeRuntime.managedWorker,
           signal: autoUpdateAbort.signal,
           log: writeStderrLine,
           sendStatus: (status) =>

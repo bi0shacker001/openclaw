@@ -168,13 +168,16 @@ describe("required persona persistent workspace", () => {
   });
 });
 
-it("requires a canonical workspace for a dedicated persona worker", () => {
-  const main = { ...bindings.main, workerType: "persona" as const };
-  expect(() => validateRequiredAgentDeviceBindings({ ...bindings, main }, profiles)).toThrow();
-  expect(() =>
-    validateRequiredAgentDeviceBindings(
-      { ...bindings, main: { ...main, workspacePath: "/data/example" } },
-      profiles,
-    ),
-  ).not.toThrow();
-});
+it.each(["persona", "managed"] as const)(
+  "requires a canonical workspace for a %s worker",
+  (workerType) => {
+    const main = { ...bindings.main, workerType };
+    expect(() => validateRequiredAgentDeviceBindings({ ...bindings, main }, profiles)).toThrow();
+    expect(() =>
+      validateRequiredAgentDeviceBindings(
+        { ...bindings, main: { ...main, workspacePath: "/data/example" } },
+        profiles,
+      ),
+    ).not.toThrow();
+  },
+);

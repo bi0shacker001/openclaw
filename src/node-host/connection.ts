@@ -467,6 +467,7 @@ export function startNodeHostConnection({
   });
   return {
     ...runtime,
+    managedWorker: persona?.workerType === "managed",
     refreshRunnerInventory() {
       if (!gatewayHelloReceived) {
         return;

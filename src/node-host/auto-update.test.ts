@@ -76,7 +76,7 @@ function hold<T>(value: T) {
   return deferred;
 }
 
-function start(busy = false) {
+function start(busy = false, managed = false) {
   const runtime = {
     tryPauseForUpdate: vi.fn(async () => !busy),
     localAgentSessionConfig: () => undefined,
@@ -87,6 +87,7 @@ function start(busy = false) {
   const sendStatus = vi.fn(async (_status: NodeUpdateStatus) => ({}));
   const controller = startNodeHostAutoUpdate({
     runtime,
+    managed,
     sendStatus,
     onRestartAccepted,
     log,
@@ -559,6 +560,36 @@ describe("node runtime release retention", () => {
         `2026.9.18-${hash}`,
         "operator-notes",
       ].toSorted(byName),
+    );
+  });
+});
+
+describe("managed node update", () => {
+  it("waits for the Gateway rather than discovering or installing channel updates", async () => {
+    const host = start(false, true);
+    await host.advance(3 * HOUR, { discover: 0, prepare: 0, restart: 0 });
+    host.controller.wake();
+    await host.advance(0, { discover: 0, prepare: 0, restart: 0 });
+    expect(host.controller.request()).toBeUndefined();
+  });
+
+  it("rejects an unavailable exact version without falling back to a channel release", async () => {
+    const host = start(false, true);
+    mocks.published.mockResolvedValue({ tag: "missing", version: null });
+    expect(host.controller.request("2026.9.20")).toBeTypeOf("string");
+    await host.advance(0, { discover: 0, prepare: 0, restart: 0 });
+    expect(host.statuses().at(-1)?.phase).toBe("failed");
+  });
+
+  it("accepts the exact release and refuses a different in-flight request", async () => {
+    const host = start(false, true);
+    mocks.published.mockResolvedValue({ tag: candidate.version, version: candidate.version });
+    const id = host.controller.request(candidate.version);
+    expect(host.controller.request(candidate.version)).toBe(id);
+    expect(host.controller.request("2026.9.20")).toBeUndefined();
+    await host.advance(0, { discover: 0, prepare: 1, restart: 1 });
+    expect(mocks.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ targetVersion: candidate.version }),
     );
   });
 });

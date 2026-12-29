@@ -97,7 +97,7 @@ const WorkerHost = z
     workerProtocolObject({
       enabled: z.literal(true),
       persona: workerProtocolObject({
-        workerType: z.literal("persona"),
+        workerType: z.enum(["persona", "managed"]),
         agentId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
         workspacePath: z.string().min(2).max(4096),
       }).optional(),

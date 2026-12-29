@@ -6,7 +6,15 @@ import { userInfo } from "node:os";
 export function readPersonaWorker() {
   const env = process.env;
   const agentId = env.OPENCLAW_PERSONA_ID;
-  if (agentId === undefined && env.OPENCLAW_PERSONA_USER === undefined) {
+  const workerType = env.OPENCLAW_PERSONA_WORKER_TYPE ?? "persona";
+  if (workerType !== "persona" && workerType !== "managed") {
+    throw new Error("Invalid persona worker type");
+  }
+  if (
+    agentId === undefined &&
+    env.OPENCLAW_PERSONA_USER === undefined &&
+    env.OPENCLAW_PERSONA_WORKER_TYPE === undefined
+  ) {
     return undefined;
   }
   const user = userInfo();
@@ -52,5 +60,5 @@ export function readPersonaWorker() {
   if (!label.includes(":object_r:") || label !== env.OPENCLAW_PERSONA_WORKSPACE_CONTEXT) {
     throw new Error("Persona workspace SELinux context mismatch");
   }
-  return { workerType: "persona" as const, agentId, workspacePath };
+  return { workerType, agentId, workspacePath };
 }
