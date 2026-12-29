@@ -92,6 +92,30 @@ describe("server-runtime-services", () => {
 
   registerGatewayCronStartupTests(startGatewayCronWithLogging);
 
+  it.each([
+    ["parent-managed", "1", false],
+    ["ordinary", "", true],
+  ])("%s mode scheduled services: recovery runs=%s", async (_label, marker, expectRecovery) => {
+    vi.stubEnv("OPENCLAW_MANAGED_GATEWAY_CHILD", marker);
+    const clock = createGatewaySchedulerClock();
+    const services = activateGatewayScheduledServices({
+      scheduler: createTestGatewayScheduler(clock.clock),
+      minimalTestGateway: false,
+      cfgAtStart: {},
+      deps: {},
+      sessionDeliveryRecoveryMaxEnqueuedAt: Date.now(),
+      log: createLog() as never,
+    });
+    serviceLifetimes.push(services);
+    await clock.advanceBy(2_000);
+    await vi.dynamicImportSettled();
+
+    expect(hoisted.startSessionUpstreamMonitor).toHaveBeenCalledTimes(expectRecovery ? 1 : 0);
+    expect(hoisted.startSessionDeliveryRuntime).toHaveBeenCalledTimes(expectRecovery ? 1 : 0);
+    expect(hoisted.recoverPendingDeliveries).toHaveBeenCalledTimes(expectRecovery ? 1 : 0);
+    await expect(services.stopDeliveryRecovery()).resolves.toBeUndefined();
+  });
+
   it("keeps refused cron startup quiet until a fresh lifecycle admits it", async () => {
     vi.useFakeTimers();
     const cron = { start: vi.fn(async () => {}) };

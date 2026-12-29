@@ -84,6 +84,7 @@ describe("buildManagedGatewayEnv", () => {
       OPENCLAW_SKIP_CHANNELS: "1",
       OPENCLAW_SKIP_CRON: "1",
       OPENCLAW_SKIP_GMAIL_WATCHER: "1",
+      OPENCLAW_MANAGED_GATEWAY_CHILD: "1",
     });
     for (const key of [
       MANAGED_GATEWAY_PROFILE_ENV,

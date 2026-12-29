@@ -5,6 +5,7 @@ import { resolveProfileStateDir } from "../cli/profile-utils.js";
 import { normalizePathForComparison, resolveConfigPath } from "../config/paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { MANAGED_GATEWAY_CHILD_ENV } from "../infra/managed-gateway-mode.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import {
@@ -52,6 +53,8 @@ const CLEARED_ENV_KEYS = [
   "OPENCLAW_WINDOWS_TASK_HIDDEN_LAUNCHER",
   "OPENCLAW_TASK_SCRIPT_NAME",
   "OPENCLAW_LOG_PREFIX",
+  // Launch-owned; never inherited from the parent environment.
+  MANAGED_GATEWAY_CHILD_ENV,
 ] as const;
 
 export type ManagedGatewayLaunch = { profile: string };
@@ -116,6 +119,8 @@ export function buildManagedGatewayEnv(
   env.OPENCLAW_SKIP_CHANNELS = "1";
   env.OPENCLAW_SKIP_CRON = "1";
   env.OPENCLAW_SKIP_GMAIL_WATCHER = "1";
+  // Execution-only runtime mode: no autonomous resume of persisted work at startup.
+  env[MANAGED_GATEWAY_CHILD_ENV] = "1";
   return env;
 }
 

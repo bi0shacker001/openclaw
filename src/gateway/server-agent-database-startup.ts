@@ -5,6 +5,7 @@ import { getRuntimeConfigSourceSnapshot } from "../config/runtime-snapshot.js";
 import { assertAgentDatabaseConfiguration } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { isParentManagedGatewayExecution } from "../infra/managed-gateway-mode.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -103,15 +104,20 @@ export function activateGatewayAgentDatabaseStartup(params: {
           log: params.log,
         });
         assertMigrationCurrent();
-        const { prepareAgentRestartRecovery } = await import("./session-restart-resume.js");
-        const recoverInputs = await prepareAgentRestartRecovery({
-          context: params.context,
-          agentId,
-          env,
-          signal,
-          assertCurrent: assertMigrationCurrent,
-          log: params.log,
-        });
+        // Parent-managed execution must not mutate or discard pending restart markers.
+        const recoverInputs = isParentManagedGatewayExecution()
+          ? undefined
+          : await (async () => {
+              const { prepareAgentRestartRecovery } = await import("./session-restart-resume.js");
+              return await prepareAgentRestartRecovery({
+                context: params.context,
+                agentId,
+                env,
+                signal,
+                assertCurrent: assertMigrationCurrent,
+                log: params.log,
+              });
+            })();
         return {
           recoverInputs,
           maintain: () =>

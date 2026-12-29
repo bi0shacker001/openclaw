@@ -23,6 +23,7 @@ import { createContext } from "./server-plugin-in-process-dispatch.test-support.
 
 const mocks = vi.hoisted(() => ({
   migrate: vi.fn(),
+  restartRecovery: vi.fn(async () => undefined),
   maintain: vi.fn(),
   scheduleFacts: vi.fn(),
   journal: vi.fn(),
@@ -93,7 +94,7 @@ vi.mock("./server-startup-session-migration.js", () => ({
 }));
 // mock-isolation: Native restart discovery/admission is covered by the real integrity suite.
 vi.mock("./session-restart-resume.js", () => ({
-  prepareAgentRestartRecovery: async () => undefined,
+  prepareAgentRestartRecovery: mocks.restartRecovery,
 }));
 // mock-isolation: Model preparation stays observable without loading provider plugins.
 vi.mock("../agents/prepared-model-runtime.js", () => ({
@@ -768,5 +769,24 @@ it.for(["agent removal", "database move"] as const)(
         reason: expect.stringContaining("database configuration changed"),
       });
     });
+  },
+);
+
+it.for([false, true])(
+  "retains database preparation without autonomous queue recovery in managed child (%s)",
+  async (managed, { signal }) => {
+    vi.stubEnv("OPENCLAW_MANAGED_GATEWAY_CHILD", managed ? "1" : undefined);
+    try {
+      const fleet = createFleet(["worker"]);
+      await fleet.run(async (admission) => {
+        fleet.inspect(0);
+        await withinTest(admission.waitForAgentPreparation("worker", fleet)!, signal);
+        expectAdmission(fleet, "worker");
+        expect(mocks.migrate).toHaveBeenCalledTimes(1);
+        expect(mocks.restartRecovery).toHaveBeenCalledTimes(managed ? 0 : 1);
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   },
 );

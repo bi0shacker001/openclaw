@@ -6,6 +6,7 @@ import { resolveInternalHookSelection } from "../hooks/configured.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-state-context.js";
 import type { GatewayActiveWorkInspectors } from "../infra/gateway-active-work.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { isParentManagedGatewayExecution } from "../infra/managed-gateway-mode.js";
 import type { PluginHookGatewayCronService } from "../plugins/hook-gateway.types.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
@@ -113,8 +114,9 @@ export async function startGatewayPostAttachRuntime(params: {
   let durableRuntime: typeof import("../agents/bash-process-durable.js") | undefined;
   let durableStartup: Promise<void> | undefined;
   let durableStopped = false;
+  const parentManaged = isParentManagedGatewayExecution();
   const startDurableProcesses =
-    !params.minimalTestGateway && !candidateCanary
+    !params.minimalTestGateway && !candidateCanary && !parentManaged
       ? (signal: AbortSignal) => {
           durableStartup ??= (async () => {
             const assertCurrent = () => {
@@ -439,6 +441,12 @@ export async function startGatewayPostAttachRuntime(params: {
         return;
       }
       params.onSidecarsReady?.();
+      if (parentManaged) {
+        // Execution-only: unlock startup methods, but run no autonomous observers/recovery.
+        params.onChannelsStarted?.();
+        await params.unlockStartupMethods();
+        return;
+      }
       await runGatewayStartupObservers({
         registry: sidecarRegistry,
         signal,

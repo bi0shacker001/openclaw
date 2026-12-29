@@ -422,6 +422,41 @@ describe("startGatewayPostAttachRuntime", () => {
     expect(events).toEqual(["sidecars", "returned", "sentinel"]);
   });
 
+  it("unlocks readiness once in parent-managed mode without autonomous recovery or hooks", async () => {
+    vi.stubEnv("OPENCLAW_MANAGED_GATEWAY_CHILD", "1");
+    hoisted.hasInternalHookListeners.mockReturnValue(true);
+    const unlockStartupMethods = vi.fn();
+    const refreshLatestUpdateRestartSentinel = vi.fn(async () => null);
+
+    await startWithMockedRuntime({ unlockStartupMethods }, { refreshLatestUpdateRestartSentinel });
+    await waitForGatewayTestState(() => expect(unlockStartupMethods).toHaveBeenCalledOnce());
+    await nextEventLoopTurn();
+
+    expect(unlockStartupMethods).toHaveBeenCalledOnce();
+    expect(refreshLatestUpdateRestartSentinel).not.toHaveBeenCalled();
+    expect(hoisted.activateSubagentRegistry).not.toHaveBeenCalled();
+    expect(hoisted.createInternalHookEvent).not.toHaveBeenCalledWith(
+      "gateway",
+      "startup",
+      "gateway:startup",
+      expect.anything(),
+    );
+    expect(hoisted.triggerInternalHook).not.toHaveBeenCalled();
+  });
+
+  it("keeps normal startup observers when the managed marker is absent", async () => {
+    vi.stubEnv("OPENCLAW_MANAGED_GATEWAY_CHILD", "");
+    const unlockStartupMethods = vi.fn();
+    const refreshLatestUpdateRestartSentinel = vi.fn(async () => null);
+
+    await startWithMockedRuntime({ unlockStartupMethods }, { refreshLatestUpdateRestartSentinel });
+    await waitForGatewayTestState(() =>
+      expect(refreshLatestUpdateRestartSentinel).toHaveBeenCalled(),
+    );
+
+    expect(unlockStartupMethods).toHaveBeenCalledOnce();
+  });
+
   it.each(["logging", "sidecars"] as const)(
     "rejects deferred startup when %s fails but joins its pending peer",
     async (failedOwner) => {
