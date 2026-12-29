@@ -61,7 +61,10 @@ export async function prepareWorkerTurnSandbox(
   if (mapped && (!originalBinding || !options.captureRequiredDeviceTransport)) {
     throw new Error("Required persona sandbox lacks signed transport admission");
   }
-  const target = options.environments.get(placement.environmentId);
+  const target =
+    !originalBinding && options.captureRequiredDeviceTransport
+      ? options.environments.get(placement.environmentId)
+      : undefined;
   const assertTransport = originalBinding
     ? await options.captureRequiredDeviceTransport!(
         originalBinding.deviceId,
