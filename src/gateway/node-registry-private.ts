@@ -746,13 +746,16 @@ export function settleNodeUpdateOnConnect(
   nodeRegistry: object,
   nodeId: string,
   version: string | undefined,
+  exactVersion = false,
 ): void {
   const status = readNodeUpdateStatus(nodeRegistry, nodeId);
   if (!status) {
     return;
   }
   const { requestId, phase, targetVersion } = status;
-  const reached = (compareOpenClawVersions(version, targetVersion) ?? -1) >= 0;
+  const reached = exactVersion
+    ? targetVersion !== undefined && version === targetVersion
+    : (compareOpenClawVersions(version, targetVersion) ?? -1) >= 0;
   if (phase === "restarting") {
     setNodeUpdateStatus(nodeRegistry, nodeId, {
       requestId,

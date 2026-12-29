@@ -127,3 +127,40 @@ it("replaces the version mismatch with the node's rollback reason after reconnec
   connect(h, "updated-later", update.targetVersion);
   expect(status(h)).toBeUndefined();
 });
+
+it("does not mark a managed node update successful when an unrequested newer version reconnects", async () => {
+  const h = new NodeEventHarness();
+  h.nodeRegistry.refreshRuntimePolicy({
+    cloudWorkers: {
+      requiredAgentDevices: {
+        example: {
+          workerType: "managed",
+          deviceId: "node-1",
+          profileId: "example",
+          workspacePath: "/data/example",
+        },
+      },
+    },
+  });
+  const update = await startUpdate(h);
+  const client = connect(h, "drifted", "2999.1.1");
+  expect(status(h)).toMatchObject({
+    ...update,
+    phase: "failed",
+    reason: expect.stringContaining("2999.1.1"),
+  });
+  const rollback = { ...update, phase: "failed", reason: "The exact candidate could not run." };
+  await h.send(client, rollback, "node.update.status");
+  expect(status(h)).toEqual(rollback);
+  connect(h, "still-drifted", "2999.1.1");
+  expect(status(h)).toEqual(rollback);
+  connect(h, "exact-recovery", update.targetVersion);
+  expect(status(h)).toBeUndefined();
+});
+
+it("keeps ordinary node version settlement compatible with a newer release", async () => {
+  const h = new NodeEventHarness();
+  const update = await startUpdate(h);
+  connect(h, "newer", "2999.1.1");
+  expect(status(h)).toEqual({ ...update, phase: "done" });
+});
