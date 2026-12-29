@@ -120,6 +120,8 @@ const enDevices = {
       openclawIdOpen: "Open Access",
       managedNode: "Managed node",
       managedNodePersona: "Managed node · Locked persona: {persona}",
+      managedPersonaUnconfirmed: "Configured lock; not currently confirmed by the node.",
+      managedPersonaMismatch: "Node reports a different persona: {persona}.",
       nodeUpdate: "Node update",
       updateAvailable: "Update available",
       updatePreparing: "Preparing update",

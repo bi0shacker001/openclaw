@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { t } from "../../i18n/index.ts";
+import { openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   button,
@@ -20,6 +21,71 @@ afterEach(() => {
 });
 
 describe("Devices inventory actions", () => {
+  it("distinguishes a configured offline lock from an ordinary node and displays a failed native update", async () => {
+    const nodes = [
+      {
+        nodeId: "offline",
+        displayName: "Offline managed",
+        paired: true,
+        connected: false,
+        managedBindingAgentId: "crabigail",
+      },
+      {
+        nodeId: "ordinary",
+        displayName: "Ordinary node",
+        paired: true,
+        connected: true,
+        version: "2026.12.19",
+        updateSupported: true as const,
+        updateStatus: {
+          requestId: "failed-update",
+          phase: "failed" as const,
+          reason: "Update refused by node",
+          targetVersion: "2026.12.21",
+        },
+      },
+      {
+        nodeId: "mismatch",
+        displayName: "Mismatched node",
+        paired: true,
+        connected: true,
+        managedBindingAgentId: "purrcilla",
+        workerHost: { managedAgentId: "wrong" },
+      },
+    ];
+    const request = vi.fn(async (method: string) =>
+      method === "node.list" ? { nodes } : responseFor(method),
+    );
+    const { client } = clientFor(request);
+    const fixture = gatewayFixture(
+      gatewaySnapshot(
+        client,
+        true,
+        ["node.update"],
+        ["operator.admin", "operator.read", "operator.pairing"],
+      ),
+    );
+    const page = mountPage(fixture, { nodes });
+    await waitForSolid(() =>
+      expect(page.container.textContent).toContain("Locked persona: crabigail"),
+    );
+    openDeviceDisclosures(page.container);
+    await waitForSolid(() => {
+      expect(page.container.textContent).toContain(
+        "Configured lock; not currently confirmed by the node.",
+      );
+      expect(page.container.textContent).toContain("Node reports a different persona: wrong.");
+      expect(page.container.textContent).toContain("Update refused by node");
+    });
+    expect(
+      page.container.querySelector('button[aria-label="Update node Offline managed"]'),
+    ).toBeNull();
+    expect(
+      page.container.querySelector('button[aria-label="Update node Ordinary node"]'),
+    ).not.toBeNull();
+    expect(request.mock.calls.some(([method]) => method === "node.update")).toBe(false);
+  });
+
   it.each([true, false])(
     "reports managed identity and permits updates only to admins (%s)",
     async (admin) => {
@@ -65,8 +131,9 @@ describe("Devices inventory actions", () => {
       const page = mountPage(fixture, { nodes: [node] });
       await waitForSolid(() => {
         expect(page.container.textContent).toContain("Locked persona: purrcilla");
-        expect(page.container.textContent).toContain("2026.12.19");
       });
+      openDeviceDisclosures(page.container);
+      await waitForSolid(() => expect(page.container.textContent).toContain("2026.12.19"));
       const update = () =>
         page.container.querySelector<HTMLButtonElement>(
           'button[aria-label="Update node Purrcilla worker"]',

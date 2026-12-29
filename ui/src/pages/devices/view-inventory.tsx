@@ -292,8 +292,10 @@ function identityParts(
 
 function entryMeta(entry: DeviceInventoryEntry, connected: boolean): string[] {
   const parts = identityParts(entry, entry.name);
-  const persona = entry.node?.workerHost?.managedAgentId;
-  if (persona && entry.node?.connected) {
+  const persona =
+    entry.node?.managedBindingAgentId ??
+    (entry.node?.connected ? entry.node.workerHost?.managedAgentId : undefined);
+  if (persona) {
     parts.push(t("devices.inventory.managedNodePersona", { persona }));
   }
   if (!connected && entry.lastSeenAtMs) {
@@ -329,6 +331,11 @@ function InventoryEntry(props: {
     deviceDesktopEnvironment(props.devices, `node:${props.entry.id}`),
   );
   const rowConnected = () => props.entry.node?.connected ?? props.entry.connected;
+  const managedPersona = () =>
+    props.entry.node?.managedBindingAgentId ??
+    (props.entry.node?.connected ? props.entry.node.workerHost?.managedAgentId : undefined);
+  const livePersona = () =>
+    props.entry.node?.connected ? props.entry.node.workerHost?.managedAgentId : undefined;
   const updateStatus = () => props.entry.node?.updateStatus;
   const updating = () => {
     const phase = updateStatus()?.phase;
@@ -417,10 +424,19 @@ function InventoryEntry(props: {
         }
       />
       <dl class="device-entry__facts">
-        <Show when={props.entry.node?.connected && props.entry.node.workerHost?.managedAgentId}>
+        <Show when={managedPersona()}>
           {(persona) => (
             <DeviceFact label={t("devices.inventory.managedNode")}>
               {t("devices.inventory.managedNodePersona", { persona: persona() })}
+              <Show when={props.entry.node?.managedBindingAgentId && livePersona() !== persona()}>
+                <div>
+                  {livePersona()
+                    ? t("devices.inventory.managedPersonaMismatch", {
+                        persona: livePersona() ?? "",
+                      })
+                    : t("devices.inventory.managedPersonaUnconfirmed")}
+                </div>
+              </Show>
             </DeviceFact>
           )}
         </Show>
@@ -428,7 +444,12 @@ function InventoryEntry(props: {
           <DeviceFact label={t("devices.inventory.nodeUpdate")}>
             <div role="status">
               {updateLabel()}
-              <Show when={updateStatus()?.targetVersion}>
+              <Show
+                when={
+                  updateStatus()?.targetVersion ??
+                  (canUpdate() ? props.devices.gatewayVersion : undefined)
+                }
+              >
                 {(version) => (
                   <div>{t("devices.inventory.updateTarget", { version: version() })}</div>
                 )}
