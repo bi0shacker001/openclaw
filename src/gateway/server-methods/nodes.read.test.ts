@@ -85,13 +85,14 @@ function invoke(
   client: GatewayRequestHandlerOptions["client"] = {
     connect: { scopes: ["operator.read"] },
   } as GatewayRequestHandlerOptions["client"],
+  config: ReturnType<GatewayRequestHandlerOptions["context"]["getRuntimeConfig"]> = {},
 ) {
   const handlers = method === "node.event" ? nodeEventHandlers : nodeReadHandlers;
   return invokeNodeRequest(
     expectDefined(handlers[method], method),
     {
       nodeRegistry: registry,
-      getRuntimeConfig: () => ({}),
+      getRuntimeConfig: () => config,
       broadcast: vi.fn(),
       logGateway: { warn: vi.fn() },
     } as unknown as GatewayRequestHandlerOptions["context"],
@@ -347,4 +348,29 @@ it("names the pending capability surface approval when inventory publication lac
   expectNodeFailure(respond, {
     message: expect.stringContaining("openclaw nodes approve surface-request-1"),
   });
+});
+
+it("reports the configured managed persona for a paired offline node without claiming live worker consent", async () => {
+  const paired = createPairedNode("a".repeat(64));
+  publishPairing([paired]);
+  const config = {
+    cloudWorkers: {
+      requiredAgentDevices: {
+        example: {
+          workerType: "managed" as const,
+          deviceId: paired.deviceId,
+          profileId: "example",
+          workspacePath: "/data/example",
+        },
+      },
+    },
+  };
+  const reply = await invoke("node.list", {}, undefined, config);
+  expectNodeReply(reply, expect.anything());
+  const offline = reply.mock.calls[0]![1].nodes[0] as NodeListNode;
+  expect(offline).toMatchObject({ connected: false, managedBindingAgentId: "example" });
+  expect(offline.workerHost).toBeUndefined();
+  expect(offline).not.toHaveProperty("workspacePath");
+  const unbound = await invoke("node.list", {}, undefined, {});
+  expect(unbound.mock.calls[0]![1].nodes[0]).not.toHaveProperty("managedBindingAgentId");
 });
