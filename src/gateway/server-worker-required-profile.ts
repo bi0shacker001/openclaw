@@ -26,6 +26,7 @@ import {
   requiredSandboxDevicePlacementError,
 } from "./worker-environments/placement-destination.js";
 import type { coordinateWorkerPlacementDispatch } from "./worker-environments/placement-dispatch-coordinator.js";
+import { withRequiredDeviceDispatchOwner } from "./worker-environments/required-device-dispatch-scope.js";
 
 export function createRequiredWorkerSessionPreparation(options: {
   getConfig: () => OpenClawConfig;
@@ -171,55 +172,71 @@ export function createRequiredWorkerSessionPreparation(options: {
         // until the exact signed device is active. The legacy deferred handoff
         // only retains the caller mutation authorization, not this source lease.
         const waitForReady = binding !== undefined ? true : preparation?.waitForReady;
-        const placement = await options.dispatch.ensurePlacement({
-          configuredProfile: snapshot,
-          sandbox: source.entry.sandbox,
-          request: {
-            sessionId: identity.sessionId,
-            sessionKey: identity.sessionKey!,
-            agentId: identity.agentId!,
-            profileId: required,
-            executionMode: "remote-exec",
-            requiredProfile: required,
-            runSetupScript: false,
-            readNativeCredential,
-            devicePlacement:
-              resolveWorkerPlacementCapabilities(OPENCLAW_AGENT_RUNTIME_ID).devicePlacement,
-          },
-          assertCurrent,
-          assertWorkspacePlacement: binding
-            ? (activePlacement) => {
-                // Disk-backed admission retains the original row identity;
-                // our own workspace commit updates source.entry during preparation.
-                source.assertCurrent();
-                const folder = source.entry.deviceFolder;
-                assertRequiredAgentDeviceFolder(binding, folder);
-                const placedFolder =
-                  activePlacement.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF;
-                if (
-                  placedFolder !== Boolean(folder) ||
-                  (folder && activePlacement.remoteWorkspaceDir !== folder.path)
-                ) {
-                  throw new RequiredWorkerProfileError(
-                    "Active worker workspace differs from the admitted session folder; no fallback.",
-                  );
+        // A managed, source-authorized call exposes its canonical owner only
+        // while ensurePlacement runs. Other mapped and scalar paths are unchanged.
+        const ensurePlacement = () =>
+          options.dispatch.ensurePlacement({
+            configuredProfile: snapshot,
+            sandbox: source.entry.sandbox,
+            request: {
+              sessionId: identity.sessionId,
+              sessionKey: identity.sessionKey!,
+              agentId: identity.agentId!,
+              profileId: required,
+              executionMode: "remote-exec",
+              requiredProfile: required,
+              runSetupScript: false,
+              readNativeCredential,
+              devicePlacement:
+                resolveWorkerPlacementCapabilities(OPENCLAW_AGENT_RUNTIME_ID).devicePlacement,
+            },
+            assertCurrent,
+            assertWorkspacePlacement: binding
+              ? (activePlacement) => {
+                  // Disk-backed admission retains the original row identity;
+                  // our own workspace commit updates source.entry during preparation.
+                  source.assertCurrent();
+                  const folder = source.entry.deviceFolder;
+                  assertRequiredAgentDeviceFolder(binding, folder);
+                  const placedFolder =
+                    activePlacement.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF;
+                  if (
+                    placedFolder !== Boolean(folder) ||
+                    (folder && activePlacement.remoteWorkspaceDir !== folder.path)
+                  ) {
+                    throw new RequiredWorkerProfileError(
+                      "Active worker workspace differs from the admitted session folder; no fallback.",
+                    );
+                  }
                 }
-              }
-            : undefined,
-          authorizeDispatch: assertPolicyCurrent,
-          signal: source.signal,
-          waitForReady,
-          retainDispatch: preparation?.retainDispatch,
-          prepareWorkspace: async (canPrepare) => {
-            source.entry = await ensureSessionWorkspaceForPlacement({
-              cfg: options.getConfig(),
-              ...source,
-              assertCurrent,
-              canPrepare,
-              requiredDeviceFolder: requiredAgentDefaultDeviceFolder(binding),
-            });
-          },
-        });
+              : undefined,
+            authorizeDispatch: assertPolicyCurrent,
+            signal: source.signal,
+            waitForReady,
+            retainDispatch: preparation?.retainDispatch,
+            prepareWorkspace: async (canPrepare) => {
+              source.entry = await ensureSessionWorkspaceForPlacement({
+                cfg: options.getConfig(),
+                ...source,
+                assertCurrent,
+                canPrepare,
+                requiredDeviceFolder: requiredAgentDefaultDeviceFolder(binding),
+              });
+            },
+          });
+        const placement =
+          binding?.workerType === "managed"
+            ? await withRequiredDeviceDispatchOwner(
+                {
+                  sessionId: identity.sessionId,
+                  sessionKey: identity.sessionKey!,
+                  agentId: identity.agentId!,
+                },
+                owner,
+                assertPolicyCurrent,
+                ensurePlacement,
+              )
+            : await ensurePlacement();
         try {
           placement.assertCurrent();
           placementReady = waitForReady !== false;

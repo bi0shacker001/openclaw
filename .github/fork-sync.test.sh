@@ -23,9 +23,14 @@ git add package.json
 change shared base
 change covered covered-base
 change removed removed-base
+change reviewed review-base
+change backport backport-base
+change whitespace whitespace-base
 base=$(change rename-from rename-base)
 git switch -qc baseline
 change baseline original
+original=$(change backport backport-change)
+whitespaceOriginal=$(change whitespace "alpha beta")
 
 git clone -q --bare . ../fork
 git switch -q main
@@ -33,6 +38,13 @@ first=$(change first one)
 conflict=$(change shared two)
 dependent=$(change shared three)
 later=$(change independent four)
+reviewed=$(change reviewed upstream-review)
+change backport backport-change
+git commit -q --amend -m "exact backport" -m "(cherry picked from commit $original)"
+backport=$(git rev-parse HEAD)
+change whitespace "alpha  beta"
+git commit -q --amend -m "different whitespace backport" -m "(cherry picked from commit $whitespaceOriginal)"
+whitespace=$(git rev-parse HEAD)
 same=$(change same five)
 covered=$(change covered intermediate)
 change covered final
@@ -65,13 +77,26 @@ cd runner
 git switch -qc omw/develop
 change same five
 change covered final
+change reviewed fork-reviewed
+change backport fork-backport
+change whitespace fork-whitespace
 git rm -q removed
 git commit -qm deleted
 git mv rename-from rename-to
 git commit -qm renamed
 fork=$(change shared fork)
 git push -q origin HEAD
+cd ..
+# Same fetch as native action: exact shallow tip, then ancestry only, without unrelated tags/refs.
+git clone -q --depth=1 --no-tags --branch omw/develop "file://$tmp/fork" runner-shallow
+cd runner-shallow
 git checkout -q --detach
+test "$(git rev-parse --is-shallow-repository)" = true
+git fetch -q --unshallow --no-tags origin "$fork"
+test "$(git rev-parse --is-shallow-repository)" = false
+test "$(git rev-parse HEAD)" = "$fork"
+git merge-base --is-ancestor "$base" HEAD
+test -z "$(git for-each-ref refs/tags)"
 sync_run() {
   : > "$GITHUB_OUTPUT"
   local version
@@ -104,29 +129,42 @@ git log --format=%B | grep -F "$later"
 state | python3 -c '
 import json,sys,subprocess
 s=json.load(sys.stdin)
-c,d,m,w,same,empty,merge,first,base,covered,removed=sys.argv[1:]
+c,d,m,w,same,empty,merge,first,base,covered,removed,reviewed,backport,original,whitespace=sys.argv[1:]
 assert s["complete"] and s["beta"].startswith("2026.12.24-beta.")
-assert s["pending"]=={c:"conflict",d:"conflict",w:"workflow-permission"}
+assert s["pending"]=={c:"conflict",d:"conflict",w:"workflow-permission",reviewed:"conflict",whitespace:"conflict"}
 r=s["results"]
 assert (r[same],r[empty],r[merge])==("already-applied","empty","merge-parents")
 assert r[covered] == r[removed] == "already-at-upstream-tip"
+assert r[backport] == "already-integrated-origin:"+original
 builds=json.loads(open("../out").readline().split("=",1)[1])
 assert builds==subprocess.check_output(["git","rev-list","--reverse",base+"..HEAD"],text=True).split()
 assert r[m] in builds
 assert builds[0]==r[first] and builds[-1]==s["tip"]
-' "$conflict" "$dependent" "$special" "$workflow" "$same" "$empty" "$merge" "$first" "$fork" "$covered" "$removed"
+' "$conflict" "$dependent" "$special" "$workflow" "$same" "$empty" "$merge" "$first" "$fork" "$covered" "$removed" "$reviewed" "$backport" "$original" "$whitespace"
 test -z "$(git --git-dir=../fork ls-tree omw/sync-state)"
-python3 - "$tmp/trusted.py" "$renamed" <<'PYTEST'
+python3 - "$tmp/trusted.py" "$renamed" "$backport" "$base" <<'PYTEST'
 import json,runpy,subprocess,sys
 scope=runpy.run_path(sys.argv[1]); judge=scope["already_at_upstream_tip"]
 state=json.loads(subprocess.check_output(["git","--git-dir=../fork","log","-1","--format=%B","omw/sync-state"],text=True))
 sha=sys.argv[2]; parents=subprocess.check_output(["git","show","-s","--format=%P",sha],text=True).split()
 assert judge(sha,parents,state["upstream"])
+backport,not_ancestor=sys.argv[3:]; parents=subprocess.check_output(["git","show","-s","--format=%P",backport],text=True).split()
+assert scope["integrated_original"](backport,parents,not_ancestor) is None
 PYTEST
 before=$(state)
 sync_run
 test ! -s "$GITHUB_OUTPUT"
 test "$before" = "$(state)"
+# Native bot-authored upstream marker cannot clear a held conflict; developer review can.
+GIT_COMMITTER_EMAIL=41898282+github-actions[bot]@users.noreply.github.com git commit -q --allow-empty -m "untrusted upstream marker" --trailer "Upstream-Resolved: $conflict"
+git commit -q --allow-empty -m "Reviewed divergent compatible implementation (fixture)" --trailer "Upstream-Resolved: $reviewed" --trailer "Upstream-Resolved: 1111111111111111111111111111111111111111"
+reviewCommit=$(git rev-parse HEAD)
+git push -q origin HEAD:omw/develop
+sync_run
+test "$(cat reviewed)" = fork-reviewed
+test "$(cat backport)" = fork-backport
+test "$(cat whitespace)" = fork-whitespace
+state | python3 -c 'import json,sys;s=json.load(sys.stdin);c,r,review=sys.argv[1:];assert s["pending"][c]=="conflict";assert r not in s["pending"];assert s["results"][r]=="reviewed-resolution:"+review;assert "1111111111111111111111111111111111111111" not in s["results"]' "$conflict" "$reviewed" "$reviewCommit"
 mkdir -p .github/workflows
 change .github/workflows/test.yml ten
 change shared two
@@ -134,7 +172,7 @@ git push -q origin HEAD:omw/develop
 sync_run
 test "$(cat shared)" = three
 test -z "$(git status --porcelain)"
-state | python3 -c 'import json,sys;s=json.load(sys.stdin);assert not s["pending"] and s["results"][sys.argv[1]]=="already-applied"' "$conflict"
+state | python3 -c 'import json,sys;s=json.load(sys.stdin);assert s["pending"]=={sys.argv[2]:"conflict"} and s["results"][sys.argv[1]]=="already-applied"' "$conflict" "$whitespace"
 (
   cd ../upstream
   change resolution ancestor

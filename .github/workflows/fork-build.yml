@@ -28,7 +28,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - id: sync
         env:
@@ -38,10 +38,15 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git config credential.https://github.com.helper '!gh auth git-credential'
           set -euo pipefail
+          # Only the exact detached canonical ancestry is needed; state and beta are fetched by the sync.
+          if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
+            git fetch --unshallow --no-tags origin "$GITHUB_SHA"
+          fi
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           beta=$(curl -fsS --retry 3 https://registry.npmjs.org/-/package/openclaw/dist-tags | jq -er .beta)
           [[ "$beta" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
           gh api "repos/openclaw/openclaw/releases/tags/v$beta" --jq '.prerelease and (.draft | not)' | grep -qx true
-          git cat-file blob 2aaf7ce1d84b46faf96c7efcb48bef4e42c9f3dc | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git "$beta"
+          git cat-file blob c3fcc7bd0f7418b734cb0362c234e4ebaf21193d | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git "$beta"
 
   revisions:
     needs: sync
