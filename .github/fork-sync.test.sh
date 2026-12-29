@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-script=$(realpath "$(dirname "$0")/fork-sync.py")
+cd "$(dirname "$0")/.."
+blob=$(awk '/git cat-file blob/ {print $4}' .github/workflows/fork-build.yml)
+test "$blob" = "$(git hash-object .github/fork-sync.py)"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+git cat-file blob "$blob" > "$tmp/trusted.py"
 cd "$tmp"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GITHUB_OUTPUT="$tmp/out"
 export GIT_AUTHOR_NAME=Author GIT_AUTHOR_EMAIL=a@example.org
@@ -37,6 +40,8 @@ git merge -q --no-ff --no-commit extra
 special=$(change special nine)
 mkdir -p .github/workflows
 workflow=$(change .github/workflows/test.yml ten)
+change .github/fork-sync.py 'raise SystemExit(99)'
+change after eleven
 cd ..
 git clone -q fork runner
 cd runner
@@ -47,14 +52,17 @@ git push -q origin HEAD
 git checkout -q --detach
 sync_run() {
   : > "$GITHUB_OUTPUT"
-  python3 -I "$script" "$base" "$tmp/upstream"
+  python3 -I - "$base" "$tmp/upstream" < "$tmp/trusted.py"
 }
 state() { git --git-dir=../fork log -1 --format=%B omw/sync-state; }
 sync_run
 test "$(cat shared)" = fork
 test "$(cat independent)" = four
 test "$(cat side)" = six
-test ! -e special
+test "$(cat special)" = nine
+test "$(cat after)" = eleven
+test -e .github/fork-sync.py
+git log --format=%B | grep -F "Upstream-Commit: $special"
 test ! -e .github/workflows/test.yml
 git merge-base --is-ancestor "$fork" HEAD
 test "$(git log -1 --format=%an)" = Author
@@ -63,11 +71,12 @@ state | python3 -c '
 import json,sys,subprocess
 s=json.load(sys.stdin)
 c,d,m,w,same,empty,merge,first,base=sys.argv[1:]
-assert s["pending"]=={c:"conflict",d:"conflict",m:"review-merge",w:"review-workflow"}
+assert s["pending"]=={c:"conflict",d:"conflict",w:"workflow-permission"}
 r=s["results"]
 assert (r[same],r[empty],r[merge])==("already-applied","empty","merge-parents")
 builds=json.loads(open("../out").readline().split("=",1)[1])
 assert builds==subprocess.check_output(["git","rev-list","--reverse",base+"..HEAD"],text=True).split()
+assert r[m] in builds
 assert builds[0]==r[first] and builds[-1]==s["tip"]
 ' "$conflict" "$dependent" "$special" "$workflow" "$same" "$empty" "$merge" "$first" "$fork"
 test -z "$(git --git-dir=../fork ls-tree omw/sync-state)"
@@ -75,12 +84,28 @@ before=$(state)
 sync_run
 test ! -s "$GITHUB_OUTPUT"
 test "$before" = "$(state)"
+mkdir -p .github/workflows
+change .github/workflows/test.yml ten
 change shared two
 git push -q origin HEAD:omw/develop
 sync_run
 test "$(cat shared)" = three
 test -z "$(git status --porcelain)"
-state | python3 -c 'import json,sys;s=json.load(sys.stdin);assert len(s["pending"])==2 and s["results"][sys.argv[1]]=="already-applied"' "$conflict"
+state | python3 -c 'import json,sys;s=json.load(sys.stdin);assert not s["pending"] and s["results"][sys.argv[1]]=="already-applied"' "$conflict"
+(
+  cd ../upstream
+  change resolution ancestor
+  git switch -qc divergent
+  change resolution side
+  git switch -q main
+  change resolution main
+  if git merge --no-ff divergent -m divergent; then exit 1; fi
+  change resolution resolved
+)
+resolved=$(git -C ../upstream rev-parse HEAD)
+sync_run
+test "$(cat resolution)" = resolved
+git log -1 --format=%B | grep -F "$resolved"
 before=$(state)
 git clone -q -b omw/develop ../fork ../other
 (cd ../other && change race winner && git push -q)
