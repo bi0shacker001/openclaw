@@ -122,6 +122,9 @@ export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOp
       }
       const assertOwner = captureRequiredWorkerSessionOwner(live);
       const owner = assertOwner();
+      if (!owner) {
+        throw new Error("Required persona session owner is unavailable");
+      }
       const binding = resolveRequiredWorkerBinding(cfg, owner)!;
       if (!options.captureRequiredDeviceTransport) {
         throw new Error("Required persona transport proof is unavailable");
