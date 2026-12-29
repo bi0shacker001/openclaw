@@ -1,0 +1,68 @@
+# Dedicated Linux persona workers
+
+The system unit instance name is the dedicated Linux account and group. The
+agent ID is independent. The system manager runs the account prerequisite,
+then launches the node with the account's permissions. The gateway never
+needs root. Install both unit templates from this directory in the system
+unit directory on the worker host. Use a system-wide, administrator-owned
+OpenClaw installation with the persona worker feature on both ends.
+
+## Host policy
+
+Declare one instance per persona. For example, for an unused account named
+`example-worker`, supply these three root-owned files beneath
+`/etc/openclaw/personas/example-worker/`. Neither the account nor the
+gateway may write these files or their parent directories. Review existing
+account names, groups and paths before adoption. Sysusers preserves existing
+identities and tmpfiles can change the ownership and mode of an existing
+directory. Never point two instances at the same home or workspace.
+
+`sysusers.conf` requests a persistent system account and matching group.
+
+```text
+u example-worker - "Example persona" /var/lib/example-worker /usr/sbin/nologin
+```
+
+`tmpfiles.conf` creates persistent directories. These entries have no expiry.
+
+```text
+d /var/lib/example-worker 0700 example-worker example-worker -
+d /var/lib/example-worker/workspace 0700 example-worker example-worker -
+```
+
+`worker.env` identifies the persona and the expected local SELinux contexts.
+Replace both placeholders with the exact contexts from the site's policy.
+
+```text
+OPENCLAW_PERSONA_ID=example
+OPENCLAW_PERSONA_WORKSPACE=/var/lib/example-worker/workspace
+OPENCLAW_PERSONA_CONTEXT=<process-context>
+OPENCLAW_PERSONA_WORKSPACE_CONTEXT=<workspace-context>
+```
+
+Configure the confined domain transition and persistent file labels through
+the host's SELinux policy. Use an instance drop-in with `SELinuxContext=` if
+the policy requires an explicit transition. The worker checks enforcing mode,
+its process context, and the workspace label and private ownership at startup.
+It does not install policy, relabel existing data, or prove confinement remotely.
+Check cross-account access denials on the deployment host.
+
+## Enrollment and activation
+
+The unit `openclaw-persona-account@example-worker.service` can run separately
+before enrollment. Pair the node under that identity using normal OpenClaw
+device enrollment. Keep its state and credentials in the private home.
+Use the paired device ID in the gateway's existing device profile with
+bundle installation and gateway inference. Set the corresponding
+`cloudWorkers.requiredAgentDevices.example` binding to that profile ID,
+device ID, `workerType` of `persona` and the exact absolute workspace path.
+Required placement needs a binding for every admitted agent.
+
+Enable the system unit `openclaw-persona@example-worker.service` after
+enrollment. Do not run a second user service for the same identity. The
+worker advertises its persona and workspace on the paired connection.
+A missing or mismatched declaration blocks typed turn admission. The
+declaration is a routing check. Linux permissions, device key protection
+and SELinux enforce isolation on the host.
+
+Stopping either service preserves the account, state and workspace.

@@ -366,13 +366,14 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
   });
   const admissionProvider = createWorkerSessionTurnPlacementProvider({
     withRequiredSession,
-    captureRequiredDeviceTransport: async (requiredDeviceId) => {
+    captureRequiredDeviceTransport: async (requiredDeviceId, persona) => {
       const transport = nodeWorkerSupervisorTransport;
       if (!transport) {
         throw new Error("Required persona signed node transport is unavailable");
       }
       return await captureRequiredDeviceTransportProof({
         requiredDeviceId,
+        persona,
         getCurrentNode: (deviceId) => transport.getCurrentNode(deviceId),
         isCurrent: (proof) =>
           nodeWorkerSupervisorTransport === transport && transport.isCurrent(proof),

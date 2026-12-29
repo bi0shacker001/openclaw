@@ -2,11 +2,11 @@ import { posix } from "node:path";
 import { RequiredWorkerProfileError } from "./required-worker-profile-error.js";
 
 /**
- * Proposed strict placement admission primitive. Not wired into configuration or
- * dispatch yet. Every call must use host-resolved/persisted identity, never a
+ * Every call must use host-resolved/persisted identity, never a
  * client/model-supplied owner or a display-name/device selector.
  */
 export type RequiredAgentDeviceBinding = Readonly<{
+  workerType?: "persona";
   profileId: string;
   deviceId: string;
   workspacePath?: string;
@@ -89,6 +89,8 @@ function validateBinding(
 ): RequiredAgentDeviceBinding {
   if (
     !binding ||
+    (binding.workerType !== undefined &&
+      (binding.workerType !== "persona" || !binding.workspacePath)) ||
     typeof binding.profileId !== "string" ||
     !binding.profileId ||
     binding.profileId !== binding.profileId.trim() ||

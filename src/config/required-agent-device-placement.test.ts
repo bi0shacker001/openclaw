@@ -95,7 +95,10 @@ describe("required per-agent device placement primitive", () => {
     expect(() =>
       validateRequiredAgentDeviceBindings(bindings, {
         ...profiles,
-        secondary: { provider: "device", settings: { device: secondaryDevice, inference: "worker" } },
+        secondary: {
+          provider: "device",
+          settings: { device: secondaryDevice, inference: "worker" },
+        },
       }),
     ).toThrow();
   });
@@ -163,4 +166,15 @@ describe("required persona persistent workspace", () => {
   it("keeps managed explicit sources separate from default folder", () => {
     expect(() => assertRequiredAgentDeviceFolder(binding, undefined)).not.toThrow();
   });
+});
+
+it("requires a canonical workspace for a dedicated persona worker", () => {
+  const main = { ...bindings.main, workerType: "persona" as const };
+  expect(() => validateRequiredAgentDeviceBindings({ ...bindings, main }, profiles)).toThrow();
+  expect(() =>
+    validateRequiredAgentDeviceBindings(
+      { ...bindings, main: { ...main, workspacePath: "/data/example" } },
+      profiles,
+    ),
+  ).not.toThrow();
 });
