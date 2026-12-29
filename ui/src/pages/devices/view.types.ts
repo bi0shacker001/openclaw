@@ -54,6 +54,7 @@ export type DevicesProps = Omit<
   onNodeApprove: (requestId: string) => void;
   onNodeReject: (requestId: string) => void;
   onInventoryRemove: (entry: InventoryRemovalRequest) => void;
+  onNodeUpdate: (nodeId: string) => void;
   onInventoryCleanup: (entries: InventoryRemovalRequest[]) => void;
   onLoadConfig: () => void;
   onLoadExecApprovals: () => void;

@@ -78,6 +78,7 @@ export function createDevicesViewProps(overrides: Partial<DevicesProps> = {}): D
     onNodeApprove: () => undefined,
     onNodeReject: () => undefined,
     onInventoryRemove: () => undefined,
+    onNodeUpdate: () => undefined,
     onInventoryCleanup: () => undefined,
     onLoadConfig: () => undefined,
     onLoadExecApprovals: () => undefined,

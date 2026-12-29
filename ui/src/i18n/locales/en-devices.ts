@@ -118,6 +118,18 @@ const enDevices = {
       openclawIdManaged:
         "Connects through OpenClaw ID. Manage people on the Access page, and your own browsers under Signed-in devices in the account menu.",
       openclawIdOpen: "Open Access",
+      managedNode: "Managed node",
+      managedNodePersona: "Managed node · Locked persona: {persona}",
+      nodeUpdate: "Node update",
+      updateAvailable: "Update available",
+      updatePreparing: "Preparing update",
+      updateWaiting: "Waiting to update",
+      updateRestarting: "Restarting node",
+      updateDone: "Update completed",
+      updateFailed: "Update failed",
+      updateTarget: "Target version: {version}",
+      updateNode: "Update node",
+      updateNodeName: "Update node {name}",
       versionDrift: "Version drift",
       versionDriftTitle:
         "Device {nodeVersion}; Gateway {gatewayVersion}. A matching release may not be available.",
