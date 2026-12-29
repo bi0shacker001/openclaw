@@ -628,6 +628,41 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       : null;
   }
 
+  let updatingNodeState: DevicesState | undefined;
+  function requestNodeUpdate(nodeId: string) {
+    const state = dataState;
+    const client = state.client;
+    const node = state.nodes.find((entry) => entry.nodeId === nodeId);
+    if (
+      !canAdmin ||
+      !canManagePairing ||
+      !gatewayBinding.connected ||
+      !client ||
+      !node?.connected ||
+      !node.updateSupported ||
+      (node.updateStatus && !["done", "failed"].includes(node.updateStatus.phase)) ||
+      updatingNodeState === state
+    ) {
+      return;
+    }
+    updatingNodeState = state;
+    void inventoryActions.run(() =>
+      runPageTask(async (current) => {
+        try {
+          current.devicesError = null;
+          await client.request("node.update", { nodeId });
+          if (dataState === current && current.client === client) {
+            await loadNodes(current, { quiet: true });
+          }
+        } finally {
+          if (updatingNodeState === current) {
+            updatingNodeState = undefined;
+          }
+        }
+      }),
+    ).presented;
+  }
+
   function viewProps(): DevicesProps {
     const devices = pageData.read();
     const { state: config, canPatch } = configRead();
@@ -689,6 +724,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       },
       onNodeReject: (requestId) => void dialogs.confirmPairingReject("node", requestId),
       onInventoryRemove: (entry) => void dialogs.confirmInventoryRemoval({ kind: "entry", entry }),
+      onNodeUpdate: requestNodeUpdate,
       onInventoryCleanup: (entries) => {
         if (entries.length > 0) {
           void dialogs.confirmInventoryRemoval({ kind: "stale", entries });

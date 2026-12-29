@@ -291,6 +291,10 @@ function identityParts(
 
 function entryMeta(entry: DeviceInventoryEntry, connected: boolean): string[] {
   const parts = identityParts(entry, entry.name);
+  const persona = entry.node?.workerHost?.managedAgentId;
+  if (persona && entry.node?.connected) {
+    parts.push(t("devices.inventory.managedNodePersona", { persona }));
+  }
   if (!connected && entry.lastSeenAtMs) {
     parts.push(t("devices.inventory.seen", { time: formatRelativeTimestamp(entry.lastSeenAtMs) }));
   } else if (!connected && entry.approvedAtMs) {
@@ -324,6 +328,33 @@ function InventoryEntry(props: {
     deviceDesktopEnvironment(props.devices, `node:${props.entry.id}`),
   );
   const rowConnected = () => props.entry.node?.connected ?? props.entry.connected;
+  const updateStatus = () => props.entry.node?.updateStatus;
+  const updating = () => {
+    const phase = updateStatus()?.phase;
+    return phase !== undefined && phase !== "done" && phase !== "failed";
+  };
+  const canUpdate = () =>
+    props.devices.canAdmin &&
+    props.devices.canManagePairing &&
+    props.devices.connected &&
+    props.entry.node?.connected === true &&
+    props.entry.node.updateSupported === true;
+  const updateLabel = () => {
+    switch (updateStatus()?.phase) {
+      case "preparing":
+        return t("devices.inventory.updatePreparing");
+      case "waiting":
+        return t("devices.inventory.updateWaiting");
+      case "restarting":
+        return t("devices.inventory.updateRestarting");
+      case "done":
+        return t("devices.inventory.updateDone");
+      case "failed":
+        return t("devices.inventory.updateFailed");
+      default:
+        return t("devices.inventory.updateAvailable");
+    }
+  };
   const managedByOpenClawId = () => props.entry.device?.managedBy === "openclaw-id";
   const warnings = createMemo(() => entryWarnings(props.entry, props.devices.gatewayVersion));
   const tokens = createMemo(() => props.entry.device?.tokens ?? []);
@@ -385,6 +416,37 @@ function InventoryEntry(props: {
         }
       />
       <dl class="device-entry__facts">
+        <Show when={props.entry.node?.connected && props.entry.node.workerHost?.managedAgentId}>
+          {(persona) => (
+            <DeviceFact label={t("devices.inventory.managedNode")}>
+              {t("devices.inventory.managedNodePersona", { persona: persona() })}
+            </DeviceFact>
+          )}
+        </Show>
+        <Show when={props.entry.node?.updateSupported || updateStatus()}>
+          <DeviceFact label={t("devices.inventory.nodeUpdate")}>
+            <div role="status">
+              {updateLabel()}
+              <Show when={updateStatus()?.targetVersion}>
+                {(version) => (
+                  <div>{t("devices.inventory.updateTarget", { version: version() })}</div>
+                )}
+              </Show>
+              <Show when={updateStatus()?.reason}>{(reason) => <div>{reason()}</div>}</Show>
+            </div>
+            <Show when={canUpdate() && !updating()}>
+              <button
+                class="btn btn--sm"
+                type="button"
+                disabled={props.devices.inventorySaving}
+                aria-label={t("devices.inventory.updateNodeName", { name: props.entry.name })}
+                onClick={() => props.devices.onNodeUpdate(props.entry.id)}
+              >
+                {t("devices.inventory.updateNode")}
+              </button>
+            </Show>
+          </DeviceFact>
+        </Show>
         <Show when={managedByOpenClawId()}>
           <DeviceFact label={t("devices.inventory.openclawIdLabel")}>
             {t("devices.inventory.openclawIdManaged")}{" "}
@@ -474,7 +536,7 @@ function InventoryEntry(props: {
         <CommandFact values={props.entry.node?.commands ?? []} />
         <VersionFacts
           modelIdentifier={props.entry.modelIdentifier}
-          version={props.entry.version}
+          version={resolveNodeCoreVersion(props.entry) ?? props.entry.version}
           workerVersion={
             props.entry.node?.workerBundle?.status === "installed"
               ? props.entry.node.workerBundle.version

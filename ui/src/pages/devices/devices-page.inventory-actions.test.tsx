@@ -20,6 +20,75 @@ afterEach(() => {
 });
 
 describe("Devices inventory actions", () => {
+  it.each([true, false])(
+    "reports managed identity and permits updates only to admins (%s)",
+    async (admin) => {
+      const node = {
+        nodeId: "managed-node",
+        displayName: "Purrcilla worker",
+        connected: true,
+        paired: true,
+        coreVersion: "2026.12.19",
+        workerHost: { managedAgentId: "purrcilla" },
+        updateSupported: true as const,
+      };
+      const updated = {
+        ...node,
+        updateStatus: {
+          requestId: "update-1",
+          phase: "restarting" as const,
+          targetVersion: "2026.12.21",
+        },
+      };
+      let requested = false;
+      const request = vi.fn(async (method: string, _params?: unknown) => {
+        if (method === "node.update") {
+          requested = true;
+          return { nodeId: node.nodeId, requestId: "update-1" };
+        }
+        if (method === "node.list") {
+          return { nodes: [requested ? updated : node] };
+        }
+        return responseFor(method);
+      });
+      const { client } = clientFor(request);
+      const fixture = gatewayFixture(
+        gatewaySnapshot(
+          client,
+          true,
+          ["node.update"],
+          admin
+            ? ["operator.admin", "operator.read", "operator.pairing"]
+            : ["operator.read", "operator.pairing"],
+        ),
+      );
+      const page = mountPage(fixture, { nodes: [node] });
+      await waitForSolid(() => {
+        expect(page.container.textContent).toContain("Locked persona: purrcilla");
+        expect(page.container.textContent).toContain("2026.12.19");
+      });
+      const update = () =>
+        page.container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Update node Purrcilla worker"]',
+        );
+      if (!admin) {
+        expect(update()).toBeNull();
+        expect(request.mock.calls.some(([method]) => method === "node.update")).toBe(false);
+        return;
+      }
+      await waitForSolid(() => expect(update()?.disabled).toBe(false));
+      update()?.click();
+      await waitForSolid(() => {
+        expect(page.container.textContent).toContain("Restarting node");
+        expect(page.container.textContent).toContain("Target version: 2026.12.21");
+        expect(update()).toBeNull();
+      });
+      expect(request.mock.calls.filter(([method]) => method === "node.update")).toEqual([
+        ["node.update", { nodeId: node.nodeId }],
+      ]);
+    },
+  );
+
   it.each(["success", "failure", "reconnect", "navigation"])(
     "presents a pending approval until %s without changing its owner",
     async (outcome) => {
