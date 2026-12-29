@@ -825,6 +825,17 @@ export function registerControlUiMobileBootstrapSuite(): void {
 
   test.each([
     {
+      name: "iPhone",
+      identityPrefix: "openclaw-bootstrap-iphone-node-",
+      client: {
+        id: "openclaw-ios",
+        version: "2026.7.13",
+        platform: "iOS 26.3.1",
+        mode: "node" as const,
+        deviceFamily: "iPhone",
+      },
+    },
+    {
       name: "Android",
       identityPrefix: "openclaw-bootstrap-android-node-",
       client: {

@@ -1,0 +1,43 @@
+name: Mobile pairing clients
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  pairing:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - run: corepack enable
+      - name: Apple client setup code and credential selection
+        if: runner.os == 'macOS'
+        run: |
+          pnpm install --frozen-lockfile --filter '@openclaw/mermaid-renderer...' --filter '@openclaw/gateway-protocol...'
+          node scripts/prepare-apple-mermaid.mjs
+          swift test --package-path apps/shared/OpenClawKit --filter 'scanned setup code|device pair setup results decode'
+      - name: Prepare Android SDK
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/setup-android-toolchain
+        id: android
+        with:
+          cache-mode: "off"
+          gradle-java-version: "21"
+      - name: Android bootstrap and device pairing
+        if: runner.os == 'Linux'
+        env:
+          OPENCLAW_GRADLE_JAVA_HOME: ${{ steps.android.outputs.gradle-java-home }}
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          node --import ./scripts/tsx.mjs scripts/run-android-gradle.mts :app:testPlayDebugUnitTest \
+            --tests ai.openclaw.app.GatewayBootstrapAuthTest \
+            --tests ai.openclaw.app.GatewayDevicePairingTest
