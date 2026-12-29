@@ -112,6 +112,10 @@ export function buildManagedGatewayEnv(
   env.OPENCLAW_NO_AUTO_UPDATE = "1";
   env.OPENCLAW_NO_RESPAWN = "1";
   env[CLI_RESPAWN_PARENT_ENV] = String(parentPid);
+  // Native opt-outs: the subordinate runs no channels, cron or Gmail watcher.
+  env.OPENCLAW_SKIP_CHANNELS = "1";
+  env.OPENCLAW_SKIP_CRON = "1";
+  env.OPENCLAW_SKIP_GMAIL_WATCHER = "1";
   return env;
 }
 

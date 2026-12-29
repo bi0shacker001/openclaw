@@ -81,6 +81,9 @@ describe("buildManagedGatewayEnv", () => {
       OPENCLAW_NO_AUTO_UPDATE: "1",
       OPENCLAW_NO_RESPAWN: "1",
       OPENCLAW_CLI_RESPAWN_PARENT: "4242",
+      OPENCLAW_SKIP_CHANNELS: "1",
+      OPENCLAW_SKIP_CRON: "1",
+      OPENCLAW_SKIP_GMAIL_WATCHER: "1",
     });
     for (const key of [
       MANAGED_GATEWAY_PROFILE_ENV,

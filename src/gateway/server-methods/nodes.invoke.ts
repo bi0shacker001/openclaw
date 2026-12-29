@@ -14,6 +14,7 @@ import {
   isAdminOnlyNodeInvokeCommand,
   isBrowserProxyNodeInvokeCommand,
   isPrivateNodeInvokeCommand,
+  NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
 } from "../../infra/node-commands.js";
 import { awaitWithinDeadline, ABSOLUTE_DEADLINE_EXPIRED } from "../../utils/absolute-deadline.js";
 import { computerRunOwner } from "../desktop/computer-owner.js";
@@ -23,6 +24,7 @@ import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "../node-comma
 import { applyPluginNodeInvokePolicy } from "../node-invoke-plugin-policy.js";
 import { invokeNodeWithReadinessRetry } from "../node-invoke-readiness.js";
 import { sanitizeNodeInvokeParamsForForwarding } from "../node-invoke-sanitize.js";
+import { getNodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { enqueuePendingNodeAction, removePendingNodeAction } from "../node-runtime-state.js";
 import { captureNodeWakeLifecycle, releaseNodeWakeLifecycle } from "../node-wake-state.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "../operator-scopes.js";
@@ -32,6 +34,10 @@ import {
   GATEWAY_UPLOADS_DISABLED_CODE,
   GATEWAY_UPLOADS_DISABLED_MESSAGE,
 } from "../upload-policy.js";
+import {
+  captureManagedGatewayControlAuthority,
+  parseManagedGatewayControlParams,
+} from "./managed-gateway-control-admission.js";
 import { buildNodeCommandRejectionHint } from "./node-command-rejection-hint.js";
 import { nodeInvokePolicy } from "./nodes-policy.js";
 import { handleNodeInvokeProgress } from "./nodes.handlers.invoke-progress.js";
@@ -73,6 +79,18 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
     const nodeId = normalizeOptionalString(p.nodeId) ?? "";
     const command = normalizeOptionalString(p.command) ?? "";
     const sessionKey = normalizeOptionalString(p.sessionKey);
+    const managedGatewayCommand = command === NODE_MANAGED_GATEWAY_CONTROL_COMMAND;
+    const managedGatewayParams = managedGatewayCommand
+      ? parseManagedGatewayControlParams(p.params)
+      : undefined;
+    if (managedGatewayCommand && !managedGatewayParams) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "Managed Gateway control requires exact agentId and lifecycle action",
+      );
+      return;
+    }
     const turnSource = client?.internal?.agentRuntimeIdentity
       ? {
           channel: p.turnSourceChannel,
@@ -347,6 +365,46 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           }
         }
 
+        let managedGatewayAuthority: (() => boolean) | undefined;
+        if (managedGatewayParams) {
+          try {
+            const captured = await withinInvokeDeadline(() =>
+              captureManagedGatewayControlAuthority({
+                nodeId,
+                connId: nodeSession.connId,
+                request: managedGatewayParams,
+                getBindings: () => context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices,
+                transport: getNodeWorkerSupervisorTransport(context.nodeRegistry),
+                hasCurrentAuthority: () =>
+                  hasGatewayAdminScope(client) && (hasCurrentClientAuthority?.() ?? true),
+              }),
+            );
+            if (captured === ABSOLUTE_DEADLINE_EXPIRED) {
+              respondIfInvokeExpired();
+              return;
+            }
+            managedGatewayAuthority = captured;
+          } catch {
+            respondError(
+              respond,
+              ErrorCodes.FORBIDDEN,
+              "Managed Gateway control requires the exact current managed persona binding",
+            );
+            return;
+          }
+        }
+        const isManagedGatewayAuthorityCurrent = () => managedGatewayAuthority?.() ?? true;
+        const rejectChangedManagedGatewayAuthority = () => {
+          if (isManagedGatewayAuthorityCurrent()) {
+            return false;
+          }
+          respondError(respond, ErrorCodes.FORBIDDEN, "Managed Gateway control authority changed");
+          return true;
+        };
+        if (rejectChangedManagedGatewayAuthority()) {
+          return;
+        }
+
         const computerParams =
           command === "computer.act" ? asOptionalObjectRecord(p.params) : undefined;
         const desktopService = getNodeDesktopService(context);
@@ -450,7 +508,9 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
                 nodeId,
                 generation,
                 lifecycle: wakeLifecycle,
-              })) && isUploadAllowed(),
+              })) &&
+              isUploadAllowed() &&
+              isManagedGatewayAuthorityCurrent(),
             isApprovalAuthorityActive: () => {
               assertComputerInputAllowed();
               return isUploadAllowed();
@@ -463,6 +523,9 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           return;
         }
         if (!(await continuePairingWork())) {
+          return;
+        }
+        if (rejectChangedManagedGatewayAuthority()) {
           return;
         }
         if (policyResult) {
@@ -500,7 +563,10 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           });
           return;
         }
-        if (!authorizeNodeCommand(dispatchSession, context.getRuntimeConfig())) {
+        if (
+          rejectChangedManagedGatewayAuthority() ||
+          !authorizeNodeCommand(dispatchSession, context.getRuntimeConfig())
+        ) {
           return;
         }
         const dispatchTimeoutMs = resolveRemainingInvokeTimeoutMs();
@@ -531,7 +597,11 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           }),
           isDispatchAuthorized: () => {
             assertComputerInputAllowed();
-            return isUploadAllowed() && (nodeInvokeStream?.isRuntimeCurrent() ?? true);
+            return (
+              isManagedGatewayAuthorityCurrent() &&
+              isUploadAllowed() &&
+              (nodeInvokeStream?.isRuntimeCurrent() ?? true)
+            );
           },
           onDispatchReady: (invokeId) => {
             nodeCommandDispatched = true;
@@ -539,6 +609,9 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
           },
         });
         if (!(await continuePairingWork())) {
+          return;
+        }
+        if (rejectChangedManagedGatewayAuthority()) {
           return;
         }
         if (!res.ok) {

@@ -145,6 +145,7 @@ export async function prepareNodeHostRuntime(params?: {
   installedAppsSharingEnabled?: boolean;
   desktopSharingEnabled?: boolean;
   commands?: readonly string[];
+  managedGatewayControl?: boolean;
 }) {
   const commandAllowlist = params?.commands === undefined ? undefined : new Set(params.commands);
   if (!commandAllowlist) {
@@ -294,6 +295,7 @@ export async function prepareNodeHostRuntime(params?: {
       desktopStreamingEnabled: desktopHostConfig.enabled,
       ephemeral: params?.ephemeral === true,
       selfUpdate: isNodeHostLauncherChild() && params?.ephemeral !== true,
+      managedGatewayControl: params?.managedGatewayControl === true,
       pathEnv,
     });
   const manifest = requireRequestedCommands(buildManifest(pluginNodeHost), commandAllowlist);
