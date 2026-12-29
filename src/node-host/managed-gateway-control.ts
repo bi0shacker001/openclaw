@@ -1,0 +1,146 @@
+import {
+  startManagedGatewayProcess,
+  type ManagedGatewayLaunch,
+  type ManagedGatewayProcess,
+} from "./managed-gateway-process.js";
+
+export type ManagedGatewayState = "stopped" | "started" | "failed";
+export type ManagedGatewayAction = "start" | "stop" | "status";
+
+export type ManagedGatewayControl = {
+  parentConnected(): void;
+  parentDisconnected(): Promise<void>;
+  request(action: ManagedGatewayAction): Promise<{ state: ManagedGatewayState }>;
+  close(): Promise<void>;
+};
+
+type Entry = { handle?: ManagedGatewayProcess; exitError?: Error };
+
+/**
+ * Subordinate child lifecycle. The child starts only on an explicit start request made while the
+ * current parent connection is live; it never starts from the profile alone and never resumes on
+ * reconnect. This is not a readiness claim.
+ */
+export function createManagedGatewayControl(params: {
+  launch: ManagedGatewayLaunch;
+  startProcess?: typeof startManagedGatewayProcess;
+  onFailure?: (error: Error) => void;
+}): ManagedGatewayControl {
+  const startProcess = params.startProcess ?? startManagedGatewayProcess;
+  let connected = false;
+  let closed = false;
+  let generation = 0;
+  let state: ManagedGatewayState = "stopped";
+  let current: Entry | undefined;
+  let chain: Promise<unknown> = Promise.resolve();
+
+  const enqueue = <T>(task: () => Promise<T>): Promise<T> => {
+    const result = chain.then(task);
+    chain = result.catch(() => undefined);
+    return result;
+  };
+  const report = (error: Error) => {
+    try {
+      params.onFailure?.(error);
+    } catch {
+      // A failing reporter must not affect the node.
+    }
+  };
+  const revoke = () => {
+    connected = false;
+    generation += 1;
+  };
+
+  const stopCurrent = async () => {
+    const entry = current;
+    if (entry?.handle) {
+      try {
+        await entry.handle.stop();
+      } catch (error) {
+        state = "failed";
+        throw error;
+      }
+    }
+    current = undefined;
+    state = "stopped";
+  };
+
+  const startCurrent = async (startGeneration: number) => {
+    if (closed || !connected || startGeneration !== generation) {
+      throw new Error("Managed Gateway start rejected: parent connection is not current");
+    }
+    if (current) {
+      return;
+    }
+    const entry: Entry = {};
+    const onUnexpectedExit = (error: Error) => {
+      entry.exitError = error;
+      if (current === entry) {
+        current = undefined;
+        state = "failed";
+        report(error);
+      }
+    };
+    let handle: ManagedGatewayProcess;
+    try {
+      handle = await startProcess({ launch: params.launch, onUnexpectedExit });
+    } catch (error) {
+      state = "failed";
+      report(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
+    entry.handle = handle;
+    if (closed || !connected || startGeneration !== generation) {
+      // Parent lost while the spawn was pending: do not leave an orphan.
+      try {
+        await handle.stop();
+      } catch (error) {
+        current = entry;
+        state = "failed";
+        throw error;
+      }
+      throw new Error("Managed Gateway start rejected: parent connection was lost");
+    }
+    if (entry.exitError) {
+      state = "failed";
+      report(entry.exitError);
+      return;
+    }
+    current = entry;
+    state = "started";
+  };
+
+  return {
+    parentConnected() {
+      if (closed) {
+        return;
+      }
+      generation += 1;
+      connected = true;
+    },
+    parentDisconnected() {
+      revoke();
+      return enqueue(stopCurrent);
+    },
+    async request(action) {
+      if (action === "status") {
+        return { state };
+      }
+      if (action === "stop") {
+        await enqueue(stopCurrent);
+        return { state };
+      }
+      if (closed || !connected) {
+        throw new Error("Managed Gateway start rejected: no connected parent");
+      }
+      const startGeneration = generation;
+      await enqueue(() => startCurrent(startGeneration));
+      return { state };
+    },
+    close() {
+      closed = true;
+      revoke();
+      return enqueue(stopCurrent);
+    },
+  };
+}

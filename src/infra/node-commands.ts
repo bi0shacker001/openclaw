@@ -21,6 +21,7 @@ export const NODE_AGENT_CLI_CLAUDE_RUN_COMMAND = "agent.cli.claude.run.v1";
 export const NODE_DEVICE_APPS_COMMAND = "device.apps";
 
 export const NODE_UPDATE_COMMAND = "node.update.v1";
+export const NODE_MANAGED_GATEWAY_CONTROL_COMMAND = "gateway.lifecycle.v1";
 
 export const NODE_WORKER_BUNDLE_INSTALL_COMMAND = "worker.bundle.install.v1";
 export const NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND = "worker.launch.v1";
@@ -78,6 +79,7 @@ const NODE_ADMIN_ONLY_INVOKE_COMMANDS = [
   ...NODE_BROWSER_PROXY_COMMANDS,
   NODE_FS_LIST_DIR_COMMAND,
   NODE_TERMINAL_UPLOAD_COMMAND,
+  NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
 ] as const;
 
 const NODE_ADMIN_ONLY_INVOKE_COMMAND_SET = new Set<string>(NODE_ADMIN_ONLY_INVOKE_COMMANDS);

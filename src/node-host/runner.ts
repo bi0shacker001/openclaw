@@ -22,7 +22,10 @@ import { isTruthyEnvValue } from "../infra/env.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
-import { NODE_UPDATE_COMMAND } from "../infra/node-commands.js";
+import {
+  NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
+  NODE_UPDATE_COMMAND,
+} from "../infra/node-commands.js";
 import { logInfo } from "../logger.js";
 import { redactRegisteredSecretValues } from "../logging/secret-redaction-registry.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -60,15 +63,14 @@ import {
   setNodeHostLauncherRestartArguments,
   watchNodeHostParentStdin,
 } from "./launcher-client.js";
-import {
-  resolveManagedGatewayLaunch,
-  startManagedGatewayProcess,
-} from "./managed-gateway-process.js";
+import { createManagedGatewayControl } from "./managed-gateway-control.js";
+import { resolveManagedGatewayLaunch } from "./managed-gateway-process.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import {
   dialableNodeHostOpenClawIdTarget,
   sameNodeHostOpenClawIdScope,
 } from "./openclaw-id-target.js";
+import { readPersonaWorker } from "./persona-worker.js";
 import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
 
@@ -198,6 +200,14 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   if (managedGatewayLaunch && (opts.ephemeral || opts.stopAfterFirstConnect)) {
     throw new Error("A managed Gateway process requires a long-running, persistent node host");
   }
+  const managedGateway = managedGatewayLaunch
+    ? createManagedGatewayControl({
+        launch: managedGatewayLaunch,
+        onFailure: (error) => {
+          writeStderrLine(`Managed Gateway process failed: ${formatErrorMessage(error)}`);
+        },
+      })
+    : undefined;
   const { initializeSqliteRuntimeCapabilities } = await import("../infra/bun-sqlite-library.js");
   await initializeSqliteRuntimeCapabilities();
   await ensureNodeHostStateReady();
@@ -336,6 +346,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       installedAppsSharingEnabled: config.installedAppsSharing,
       desktopSharingEnabled: opts.desktopSharingEnabled,
       commands: config.commands,
+      managedGatewayControl: managedGateway !== undefined,
     }));
   let isolatedDesktopWarningShown = false;
   const warnAboutIsolatedDesktop = (manifest: typeof preparedRuntime.manifest) => {
@@ -501,6 +512,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         void requestUpdate(payload);
         return;
       }
+      if (payload?.command === NODE_MANAGED_GATEWAY_CONTROL_COMMAND) {
+        void requestManagedGatewayControl(payload);
+        return;
+      }
       if (payload) {
         void activeRuntime.invoke(payload);
       }
@@ -515,6 +530,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         void finish(0);
         return;
       }
+      managedGateway?.parentConnected();
       activeRuntime.connect({
         url,
         protocol: hello.protocol,
@@ -578,6 +594,13 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       }
     },
     onClose: (code, reason) => {
+      void managedGateway
+        ?.parentDisconnected()
+        .catch((error: unknown) =>
+          writeStderrLine(
+            `Managed Gateway disconnect cleanup failed: ${formatErrorMessage(error)}`,
+          ),
+        );
       activeRuntime.disconnect();
       writeStderrLine(`node host gateway closed (${code}): ${reason}`);
     },
@@ -667,6 +690,42 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     canRepeatCommand = true;
   }
 
+  async function requestManagedGatewayControl(frame: NodeInvokeRequestPayload): Promise<void> {
+    const responder = createNodeInvokeResponder(client, frame);
+    const params = safeParseJsonRecord(frame.paramsJSON ?? "");
+    const action = params?.action;
+    if (
+      !managedGateway ||
+      stopping ||
+      !preparedRuntime.manifest.commands.includes(NODE_MANAGED_GATEWAY_CONTROL_COMMAND)
+    ) {
+      await responder.error("UNAVAILABLE", "Managed Gateway control is unavailable");
+      return;
+    }
+    try {
+      const persona = readPersonaWorker();
+      if (
+        !params ||
+        Object.keys(params).length !== 2 ||
+        persona?.workerType !== "managed" ||
+        params.agentId !== persona.agentId ||
+        (action !== "start" && action !== "stop" && action !== "status")
+      ) {
+        await responder.error(
+          "INVALID_REQUEST",
+          "Managed Gateway control requires the exact bound persona and lifecycle action",
+        );
+        return;
+      }
+      await responder.json(await managedGateway.request(action));
+    } catch {
+      await responder.error(
+        "UNAVAILABLE",
+        "Managed Gateway lifecycle request failed or parent authority changed",
+      );
+    }
+  }
+
   async function requestUpdate(frame: NodeInvokeRequestPayload): Promise<void> {
     const responder = createNodeInvokeResponder(client, frame);
     const targetVersion = safeParseJsonRecord(frame.paramsJSON ?? "")?.targetVersion;
@@ -720,7 +779,6 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   }
 
   let stopping = false;
-  let managedGatewayStart: ReturnType<typeof startManagedGatewayProcess> | undefined;
   const { promise: stopped, resolve: resolveStopped } = createDeferredCore();
   const lifetimeInterval = setInterval(() => {}, 1_000_000);
   let stopWatchingParent = () => {};
@@ -732,15 +790,14 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   };
   const stopClientAndMcp = async () => {
     stopping = true;
+    const managedGatewayClose = managedGateway?.close();
     try {
       autoUpdateAbort.abort();
       await autoUpdateStart?.catch(() => undefined);
       await autoUpdater?.stop();
       const failures: unknown[] = [];
-      // A start still in flight is awaited so a spawned child can never outlive shutdown.
-      const managedGateway = await managedGatewayStart?.catch(() => undefined);
       for (const close of [
-        () => managedGateway?.stop(),
+        () => managedGatewayClose,
         () => client.stop(),
         () => activeRuntime.close(),
         () => tunnel?.close(),
@@ -786,32 +843,6 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   if (workSignal?.aborted) {
     await finish(0);
     return;
-  }
-
-  // Started exactly once. A running process is not Gateway readiness and implies nothing about routing.
-  if (managedGatewayLaunch) {
-    managedGatewayStart = startManagedGatewayProcess({
-      launch: managedGatewayLaunch,
-      onUnexpectedExit: (error) => {
-        writeStderrLine(`node host managed Gateway process failed: ${formatErrorMessage(error)}`);
-        void finish(1);
-      },
-    });
-    try {
-      await managedGatewayStart;
-    } catch (error) {
-      if (stopping) {
-        await stopped;
-        return;
-      }
-      removeSignalHandlers();
-      await stopClientAndMcp();
-      throw error;
-    }
-    if (stopping) {
-      await stopped;
-      return;
-    }
   }
 
   const readinessPromise = startGatewayClientWhenEventLoopReady(client);

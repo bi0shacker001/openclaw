@@ -7,7 +7,9 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { NODE_MANAGED_GATEWAY_CONTROL_COMMAND } from "../../infra/node-commands.js";
 import * as nodeInvokePluginPolicy from "../node-invoke-plugin-policy.js";
+import * as nodeRegistryPrivate from "../node-registry-private.js";
 import { NodeRegistry, type NodeInvokeResult } from "../node-registry.js";
 import {
   captureNodeWakeLifecycle,
@@ -881,6 +883,76 @@ describe("node.invoke APNs wake path", () => {
           },
         });
         expect(nodeRegistry.invoke).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it.each(["allowed", "nonadmin", "unbound", "wrong-persona", "revoked-before-result"])(
+    "admits native managed Gateway lifecycle only through exact administrative binding: %s",
+    async (scenario) => {
+      const command = NODE_MANAGED_GATEWAY_CONTROL_COMMAND;
+      const nodeId = "managed-node";
+      const config = {
+        cloudWorkers: {
+          requiredAgentDevices: {
+            synthetic: {
+              workerType: "managed",
+              deviceId: nodeId,
+              profileId: "profile",
+              workspacePath: "/synthetic",
+            },
+          },
+        },
+      };
+      if (scenario !== "unbound") {
+        mocks.getRuntimeConfig.mockReturnValue(config);
+      }
+      const nodeRegistry = mockNode(
+        () => ({ nodeId, connId: "managed-conn", commands: [command], platform: "linux" }),
+        { ok: true, payloadJSON: '{"state":"started"}' },
+      );
+      const transport = {
+        getCurrentNode: vi.fn(async () => ({
+          nodeId,
+          connId: "managed-conn",
+          pairingIdentity: "signed",
+          pairingGeneration: "generation",
+          workerHost: {
+            persona: {
+              workerType: "managed",
+              agentId: scenario === "wrong-persona" ? "other" : "synthetic",
+              workspacePath: "/synthetic",
+            },
+          },
+        })),
+        isCurrent: vi.fn(() => true),
+      };
+      const spy = vi
+        .spyOn(nodeRegistryPrivate, "getNodeWorkerSupervisorTransport")
+        .mockReturnValue(transport as never);
+      if (scenario === "revoked-before-result") {
+        nodeRegistry.invoke.mockImplementationOnce(async () => {
+          mocks.getRuntimeConfig.mockReturnValue({});
+          return { ok: true, payloadJSON: '{"state":"started"}' };
+        });
+      }
+      try {
+        const respond = await invokeNode({
+          nodeRegistry,
+          client: createOperatorClient({
+            scopes: [scenario === "nonadmin" ? "operator.write" : "operator.admin"],
+          }),
+          requestParams: { nodeId, command, params: { agentId: "synthetic", action: "start" } },
+        });
+        expect(firstRespondCall(respond)[0]).toBe(scenario === "allowed");
+        expect(nodeRegistry.invoke).toHaveBeenCalledTimes(
+          scenario === "allowed" || scenario === "revoked-before-result" ? 1 : 0,
+        );
+        if (scenario === "allowed") {
+          expect(firstRespondCall(respond)[1]).toMatchObject({ payload: { state: "started" } });
+        }
+      } finally {
+        spy.mockRestore();
       }
     },
   );

@@ -84,14 +84,20 @@ node reports its recorded result when it reconnects. A node that cannot
 connect to its parent at all has to be recovered on the host. The connected node catalog reports its managed agent ID. This mode
 uses the existing node-host worker runtime by default.
 
-To additionally run a separate subordinate Gateway, set
+To make a subordinate Gateway available for parent control, set
 `OPENCLAW_MANAGED_GATEWAY_PROFILE=<name>` in the same managed persona service
 environment. Prepare that nondefault native OpenClaw profile under the existing
 service account with its own state, Gateway configuration, authentication, and
 unused port. The child uses the node's installed release, binds only to loopback
 with Tailscale exposure disabled, and does not inherit the parent Gateway
-credentials. The node owns child startup, shutdown and package update restart;
-reconnecting to the parent does not start a second child. Unconfigured profiles
-and port collisions fail normally. This enables local Gateway lifecycle only;
-parent session discovery/routing and controlled resource sharing require the
-parent-node bridge and are not provided by this setting.
+credentials. The profile alone never starts it. The central Gateway administrator may use
+the existing `node.invoke` method with command `gateway.lifecycle.v1` and
+parameters `{ "agentId": "<bound agent>", "action": "start" }` (or `stop` /
+`status`) for the exact signed managed persona node. The child stops when the
+parent connection closes; reconnecting never starts it without another explicit
+parent command. The node supervises the process and reports failure without
+restarting it. Child channel ingress, cron and Gmail watcher are disabled via
+native runtime options. Unconfigured profiles and port collisions fail normally.
+This enables parent-commanded process lifecycle only; it does not yet provide
+parent session routing, remote delegation, resource sharing or a fully stripped
+down Gateway runtime.
