@@ -295,6 +295,29 @@ export function createGatewayHttpRequestHandler(
       const nodeCapability = resolvePluginNodeCapabilityRoute?.(pluginPathContext);
       const resolvedAuthValue = getResolvedAuth();
       if (
+        controlUiEnabled &&
+        !remoteIngress &&
+        ingressAttribution.kind === "trusted-proxy" &&
+        resolvedAuthValue.mode === "trusted-proxy" &&
+        resolvedAuthValue.trustedProxy?.userHeader.trim().toLowerCase() ===
+          "x-openclaw-native-session"
+      ) {
+        const { browserLogin } = await import("./browser-login.js");
+        const login = browserLogin();
+        if (
+          !login ||
+          controlUiRouteBasePath ||
+          !resolvedAuthValue.trustedProxy.allowUsers?.length ||
+          resolvedAuthValue.trustedProxy.requiredHeaders?.length ||
+          resolvedAuthValue.trustedProxy.cloudflareAccessJwt
+        ) {
+          respondPlainText(res, 503, "Browser login unavailable");
+          return undefined;
+        }
+        if (await login.handle(req, res, requestPath, ingressAttribution.clientIp, rateLimiter))
+          return undefined;
+      }
+      if (
         !remoteIngress &&
         (ingressAttribution.kind !== "unattributable-proxy" ||
           isTrustedProxyAddress(ingressAttribution.remoteAddress, trustedProxies)) &&

@@ -10,9 +10,14 @@ import * as devicePairingJoinCode from "../../infra/device-pairing-join-code.js"
 import type * as updateCheckLifecycle from "../../infra/update-check-lifecycle.js";
 import { PAIRING_GATEWAY_LOOPBACK_ERROR } from "../../pairing/setup-code.js";
 import { defaultRuntime } from "../../runtime.js";
+import { PAIRING_SETUP_BOOTSTRAP_PROFILE } from "../../shared/device-bootstrap-profile.js";
 import { useMockHttp } from "../../test-utils/mock-http.js";
 import type * as versionModule from "../../version.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
+
+vi.mock("../browser-login.js", () => ({
+  browserLogin: () => ({ mobileUrl: "wss://login.example.test" }),
+}));
 
 const mocks = vi.hoisted(() => ({
   resolvePairingSetupFromConfig: vi.fn(),
@@ -115,6 +120,29 @@ describe("device.pair.setupCode", () => {
 
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it("uses the native login origin for mobile pairing while retaining limited access", async () => {
+    mocks.resolvePairingSetupFromConfig.mockResolvedValue(okResolution);
+    mocks.encodePairingSetupCode.mockReturnValue("SETUP-CODE-XYZ");
+    await runSetupCode(
+      { bootstrapProfile: "limited", includeQr: false },
+      {
+        gateway: {
+          auth: {
+            mode: "trusted-proxy",
+            trustedProxy: { userHeader: "x-openclaw-native-session" },
+          },
+        },
+      },
+    );
+    expect(mocks.resolvePairingSetupFromConfig).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        publicUrl: "wss://login.example.test",
+        bootstrapProfile: PAIRING_SETUP_BOOTSTRAP_PROFILE,
+      }),
+    );
   });
 
   it("returns the setup code, QR data URL, and only an auth label", async () => {

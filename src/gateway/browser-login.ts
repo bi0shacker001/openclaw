@@ -1,0 +1,253 @@
+import { randomBytes } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Socket } from "node:net";
+import { z } from "zod";
+import { readRequestBodyWithLimit } from "../infra/http-body.js";
+import type { AuthRateLimiter } from "./auth-rate-limit.js";
+
+// The reserved selector never accepts a user supplied in a header.
+export const nativeLoginSelector = "x-openclaw-native-session";
+const sessionCookie = "__Host-openclaw-session";
+const stateCookie = "__Host-openclaw-state";
+const identity = z.string().trim().min(1);
+const settings = z
+  .strictObject({
+    origin: z.url().refine((s) => new URL(s).origin === s && s.startsWith("https://")),
+    oidc: z
+      .strictObject({
+        issuer: z.url().startsWith("https://"),
+        clientId: identity,
+        clientSecret: identity,
+        subjects: z.record(identity, identity),
+      })
+      .optional(),
+    ldap: z
+      .strictObject({
+        url: z.url().startsWith("ldaps://"),
+        accounts: z.record(identity, z.strictObject({ dn: identity, user: identity })),
+      })
+      .optional(),
+  })
+  .refine((s) => s.ldap || s.oidc);
+
+function cookie(req: IncomingMessage, name: string) {
+  const values = req.headers.cookie
+    ?.split(";")
+    .map((v) => v.trim())
+    .filter((v) => v.startsWith(name + "="));
+  return values?.length === 1 ? values[0].slice(name.length + 1) : "";
+}
+
+function setCookie(name: string, value: string, seconds: number) {
+  return name + "=" + value + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=" + seconds;
+}
+
+const token = () => randomBytes(32).toString("base64url");
+
+export function createBrowserLogin(input: unknown) {
+  const config = settings.parse(input);
+  const origin = new URL(config.origin);
+  const callback = new URL("/auth/callback", origin);
+  const pending = new Map<
+    string,
+    { state: string; nonce: string; verifier: string; until: number }
+  >();
+  const sessions = new Map<string, { user: string; until: number; sockets: Set<Socket> }>();
+  function revoke(id: string) {
+    const session = sessions.get(id);
+    sessions.delete(id);
+    for (const socket of session?.sockets ?? []) socket.destroy();
+  }
+  function validHost(req: IncomingMessage) {
+    return req.headers.host === origin.host && req.headers["x-forwarded-proto"] === "https";
+  }
+  function user(req: IncomingMessage) {
+    if (!validHost(req) || req.headers[nativeLoginSelector] !== undefined) return;
+    const ws = req.headers.upgrade?.toLowerCase() === "websocket";
+    if (req.headers.origin !== undefined && req.headers.origin !== origin.origin) return;
+    if ((ws || !["GET", "HEAD"].includes(req.method ?? "")) && req.headers.origin !== origin.origin)
+      return;
+    if (
+      (ws || req.headers["sec-fetch-mode"] !== "navigate") &&
+      req.headers["sec-fetch-site"] &&
+      !["same-origin", "none"].includes(String(req.headers["sec-fetch-site"]))
+    )
+      return;
+    const id = cookie(req, sessionCookie);
+    const session = sessions.get(id);
+    if (!session || session.until <= Date.now()) return;
+    if (ws && !session.sockets.has(req.socket)) {
+      session.sockets.add(req.socket);
+      req.socket.once("close", () => session.sockets.delete(req.socket));
+    }
+    return session.user;
+  }
+  async function handle(
+    req: IncomingMessage,
+    res: ServerResponse,
+    path: string,
+    ip: string,
+    limiter?: AuthRateLimiter,
+  ) {
+    if (
+      path !== "/" &&
+      !["/auth/login", "/auth/oidc", "/auth/callback", "/auth/ldap", "/auth/logout"].includes(path)
+    )
+      return false;
+    if (path === "/" && (req.method !== "GET" || user(req))) return false;
+    const end = (code: number, text = "") => {
+      res.writeHead(code);
+      res.end(text);
+      return true;
+    };
+    const redirect = (url: string) => {
+      res.setHeader("Location", url);
+      return end(303);
+    };
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    if (!validHost(req) || req.headers[nativeLoginSelector] !== undefined) return end(403);
+    if (
+      req.method === "GET" &&
+      (path === "/" || path === "/auth/login" || path === "/auth/logout")
+    ) {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+      );
+      const oidc = config.oidc ? '<a href="/auth/oidc">Sign in with OpenID Connect</a>' : "";
+      const ldap = config.ldap
+        ? '<form action="/auth/ldap" method="post"><p><label>Directory username <input autocomplete="username" name="login" required></label></p><p><label>Password <input autocomplete="current-password" type="password" name="password" required></label></p><button>Sign in with LDAP</button></form>'
+        : "";
+      const body =
+        path === "/auth/logout"
+          ? '<form method="post" action="/auth/logout"><button>Sign out</button></form>'
+          : oidc + ldap;
+      return end(
+        200,
+        '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OpenClaw</title><h1>OpenClaw</h1>' +
+          body +
+          "</html>",
+      );
+    }
+    if (req.method === "POST" && req.headers.origin !== origin.origin) return end(403);
+    if (path === "/auth/logout" && req.method === "POST") {
+      revoke(cookie(req, sessionCookie));
+      res.setHeader("Set-Cookie", setCookie(sessionCookie, "", 0));
+      return redirect("/");
+    }
+    if (!limiter?.check(ip, "native-login").allowed) return end(429);
+    const finish = (principal: string | undefined, seconds = 900) => {
+      if (!principal || !Number.isFinite(seconds) || seconds < 1 || sessions.size >= 1024)
+        throw new Error("Login refused");
+      revoke(cookie(req, sessionCookie));
+      const id = token();
+      sessions.set(id, { user: principal, until: Date.now() + seconds * 1000, sockets: new Set() });
+      setTimeout(() => revoke(id), seconds * 1000).unref();
+      res.setHeader("Set-Cookie", [
+        setCookie(sessionCookie, id, seconds),
+        setCookie(stateCookie, "", 0),
+      ]);
+      limiter.reset(ip, "native-login");
+      return redirect("/");
+    };
+    try {
+      if (config.ldap && path === "/auth/ldap" && req.method === "POST") {
+        if (req.headers["content-type"]?.split(";")[0] !== "application/x-www-form-urlencoded")
+          return end(415);
+        const form = new URLSearchParams(
+          await readRequestBodyWithLimit(req, { maxBytes: 4096, timeoutMs: 5000 }),
+        );
+        const name = form.get("login") ?? "";
+        const password = form.get("password");
+        const accounts = config.ldap.accounts;
+        if (!Object.hasOwn(accounts, name) || !password || password.includes("\0"))
+          throw new Error("Login refused");
+        const { Client } = await import("ldapts");
+        const client = new Client({
+          url: config.ldap.url,
+          timeout: 5000,
+          connectTimeout: 5000,
+          tlsOptions: { rejectUnauthorized: true, minVersion: "TLSv1.2" },
+        });
+        try {
+          await client.bind(accounts[name].dn, password);
+        } finally {
+          await client.unbind();
+        }
+        return finish(accounts[name].user);
+      }
+      if (!config.oidc || req.method !== "GET" || !["/auth/oidc", "/auth/callback"].includes(path))
+        return end(404);
+      const oidc = config.oidc;
+      const id = cookie(req, stateCookie);
+      const flow = pending.get(id);
+      pending.delete(id);
+      if (path === "/auth/callback" && (!flow || flow.until <= Date.now())) return end(403);
+      const client = await import("openid-client");
+      const provider = await client.discovery(
+        new URL(oidc.issuer),
+        oidc.clientId,
+        oidc.clientSecret,
+        undefined,
+        { timeout: 8 },
+      );
+      client.enableNonRepudiationChecks(provider);
+      if (path === "/auth/oidc") {
+        if (pending.size >= 256) return end(503);
+        const state = token(),
+          nonce = token(),
+          verifier = client.randomPKCECodeVerifier(),
+          key = token();
+        const url = client.buildAuthorizationUrl(provider, {
+          redirect_uri: callback.href,
+          scope: "openid",
+          state,
+          nonce,
+          code_challenge: await client.calculatePKCECodeChallenge(verifier),
+          code_challenge_method: "S256",
+        });
+        pending.set(key, { state, nonce, verifier, until: Date.now() + 300000 });
+        setTimeout(() => pending.delete(key), 300000).unref();
+        res.setHeader("Set-Cookie", setCookie(stateCookie, key, 300));
+        return redirect(url.href);
+      }
+      if (!flow) return end(403);
+      const url = new URL(req.url ?? "", origin);
+      if (url.origin !== origin.origin || url.pathname !== callback.pathname) return end(403);
+      const result = await client.authorizationCodeGrant(provider, url, {
+        pkceCodeVerifier: flow.verifier,
+        expectedNonce: flow.nonce,
+        expectedState: flow.state,
+        idTokenExpected: true,
+      });
+      const claims = result.claims();
+      if (!claims || !claims.sub || !Object.hasOwn(oidc.subjects, claims.sub))
+        throw new Error("Login refused");
+      return finish(
+        oidc.subjects[claims.sub],
+        Math.min(900, Math.floor(claims.exp - Date.now() / 1000)),
+      );
+    } catch {
+      limiter.recordFailure(ip, "native-login");
+      return end(401, "Sign-in failed. Return to /auth/login to retry.");
+    }
+  }
+  return { handle, user, mobileUrl: "wss://" + origin.host };
+}
+
+let instance: ReturnType<typeof createBrowserLogin> | undefined;
+export function browserLogin() {
+  const file = process.env.OPENCLAW_BROWSER_LOGIN_FILE;
+  if (!file) return;
+  try {
+    if (instance) return instance;
+    const st = statSync(file);
+    if (!st.isFile() || (process.platform !== "win32" && (st.mode & 0o077) !== 0)) return;
+    return (instance ??= createBrowserLogin(JSON.parse(readFileSync(file, "utf8"))));
+  } catch {
+    return undefined;
+  }
+}

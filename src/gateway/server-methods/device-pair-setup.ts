@@ -21,6 +21,7 @@ import {
   encodePairingSetupCode,
   PAIRING_GATEWAY_LOOPBACK_ERROR,
   resolvePairingSetupFromConfig,
+  resolveConfiguredPairingPublicUrl,
 } from "../../pairing/setup-code.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import {
@@ -97,7 +98,29 @@ export const devicePairSetupHandlers: GatewayRequestHandlers = {
             }
           : undefined;
         assertJoinCurrent?.();
-        const requestPublicUrl = params.publicUrl;
+        let requestPublicUrl = params.publicUrl;
+        const auth = config.gateway?.auth;
+        if (
+          auth?.mode === "trusted-proxy" &&
+          auth.trustedProxy?.userHeader.trim().toLowerCase() === "x-openclaw-native-session" &&
+          !params.joinUrl &&
+          !params.preferRemoteUrl &&
+          params.bootstrapProfile !== "node" &&
+          !requestPublicUrl &&
+          !resolveConfiguredPairingPublicUrl(config)
+        ) {
+          const { browserLogin } = await import("../browser-login.js");
+          const login = browserLogin();
+          if (!login) throw new Error("Mobile pairing requires a configured browser login origin.");
+          const origin = config.gateway?.publicOrigin;
+          if (
+            origin &&
+            new URL(origin).origin !== new URL(login.mobileUrl.replace(/^wss:/u, "https:")).origin
+          ) {
+            throw new Error("The mobile pairing and gateway public origins must agree.");
+          }
+          requestPublicUrl = login.mobileUrl;
+        }
         const resolved = await resolvePairingSetupFromConfig(config, {
           env: process.env,
           publicUrl: requestPublicUrl,

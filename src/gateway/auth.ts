@@ -275,6 +275,22 @@ async function authorizeTrustedProxy(params: {
     }
   }
 
+  if (trustedProxyConfig.userHeader.trim().toLowerCase() === "x-openclaw-native-session") {
+    const { browserLogin } = await import("./browser-login.js");
+    const user = browserLogin()?.user(req);
+    if (
+      !user ||
+      hasGatewayDelegationClaim(req, trustedProxyConfig.userHeader) ||
+      trustedProxyConfig.cloudflareAccessJwt ||
+      trustedProxyConfig.requiredHeaders?.length ||
+      !trustedProxyConfig.allowUsers?.length ||
+      !isTrustedProxyUserAllowed(trustedProxyConfig, [user])
+    ) {
+      return { reason: "trusted_proxy_user_not_allowed" };
+    }
+    return { user };
+  }
+
   const requiredHeaders = trustedProxyConfig.requiredHeaders ?? [];
   for (const header of requiredHeaders) {
     const value = getHeader(req, header);
