@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { RequiredAgentDeviceBindings } from "../../config/required-agent-device-placement.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { hasEffectivePairedDeviceRole } from "../../infra/device-pairing.js";
 import type { PairedDevice } from "../../infra/device-pairing.types.js";
@@ -23,6 +24,7 @@ const DEVICE_WORKER_DORMANCY_MS = 14 * 24 * 60 * 60 * 1_000;
 
 type DeviceWorkerRuntimeOptions = {
   getPairedDevice: (deviceId: string) => Promise<PairedDevice | null>;
+  getRequiredAgentDevices?: () => RequiredAgentDeviceBindings | undefined;
   now?: () => number;
 };
 
@@ -30,7 +32,12 @@ export type DeviceWorkerAvailability = {
   available: boolean;
   node?: NodeWorkerSupervisorNodeProof;
   issue?: NodeRunnerInventoryIssue;
-  unavailableReason?: "unpaired" | "disconnected" | "hosting-unavailable" | "at-capacity";
+  unavailableReason?:
+    | "unpaired"
+    | "disconnected"
+    | "hosting-unavailable"
+    | "at-capacity"
+    | "managed-binding-required";
 };
 type DeviceWorkerAvailabilityResolver = (deviceId: string) => Promise<DeviceWorkerAvailability>;
 type DeviceWorkerReconciliation = (deviceId: string) => Promise<readonly string[]>;
@@ -63,6 +70,8 @@ export function deviceUnavailableText(deviceId: string, availability: DeviceWork
       return `device worker node is not connected: ${deviceId}; reconnect it before retrying`;
     case "hosting-unavailable":
       return `device node ${deviceId} is connected but cannot host sessions; enable session hosting (nodeHost.workerRuns.enabled), update the node if needed, then reconnect it`;
+    case "managed-binding-required":
+      return `Managed node ${deviceId} requires its matching persona binding before hosting sessions.`;
     case "at-capacity":
       return `device worker is at capacity (all worker slots in use): ${deviceId}; stop an existing worker environment or retry when a slot is free`;
     default:
@@ -121,13 +130,26 @@ export function createDeviceWorkerRuntime(options: DeviceWorkerRuntimeOptions) {
       nodeTransport?.getCurrentNode(deviceId),
     ]);
     const current = connected && nodeTransport?.isCurrent(connected) ? connected : undefined;
+    const persona = current?.workerHost.persona;
+    const bindings = options.getRequiredAgentDevices?.();
+    const binding =
+      persona && bindings && Object.hasOwn(bindings, persona.agentId)
+        ? bindings[persona.agentId]
+        : undefined;
+    const unboundManaged =
+      persona?.workerType === "managed" &&
+      (binding?.workerType !== "managed" ||
+        binding.deviceId !== deviceId ||
+        binding.workspacePath !== persona.workspacePath);
     const unavailableReason = !hasPairedNodeRole(paired)
       ? "unpaired"
       : !current
         ? nodeTransport?.isConnected?.(deviceId)
           ? "hosting-unavailable"
           : "disconnected"
-        : undefined;
+        : unboundManaged
+          ? "managed-binding-required"
+          : undefined;
     const issue = nodeTransport?.getIssue?.(deviceId);
     return {
       available: unavailableReason === undefined,

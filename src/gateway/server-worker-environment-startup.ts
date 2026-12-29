@@ -144,7 +144,10 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
   startup: GatewayWorkerEnvironmentStartupState;
   log: WorkerEnvironmentLogger;
 }): Promise<GatewayWorkerEnvironmentRuntime> {
-  const deviceRuntime = createDeviceWorkerRuntime({ getPairedDevice });
+  const deviceRuntime = createDeviceWorkerRuntime({
+    getPairedDevice,
+    getRequiredAgentDevices: () => getRuntimeConfig().cloudWorkers?.requiredAgentDevices,
+  });
   const [
     { createWorkerEnvironmentService },
     { createWorkerLiveEventReceiver },
