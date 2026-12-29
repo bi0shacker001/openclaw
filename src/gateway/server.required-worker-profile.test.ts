@@ -55,6 +55,7 @@ import {
   writePlacementEnvironmentFixture,
 } from "./worker-environments/placement-test-fixtures.js";
 import { stagePlacementTurnClaimWorkerPublication } from "./worker-environments/placement-turn-authority.js";
+import { captureRequiredDeviceDispatchOwner } from "./worker-environments/required-device-dispatch-scope.js";
 import type { ensureWorkerSessionPlacement } from "./worker-environments/session-placement-lifecycle.js";
 import { createWorkerPlacementRedispatch } from "./worker-environments/worker-placement-redispatch.js";
 
@@ -1055,4 +1056,61 @@ test("required persona prepares a fresh scheduled row, validates its newly commi
   fresh = false;
   await expect(prepare(identity, task)).resolves.toBeUndefined();
   expect(task).toHaveBeenCalledTimes(2);
+});
+
+test("managed retry preparation retains the canonical owner only during the interactive placement", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const config = await getGatewayConfigModule();
+  const deviceId = "a".repeat(64);
+  const profileId = "primary";
+  const workspacePath = "/srv/agents/primary/workspace";
+  const folder = { deviceId, path: workspacePath };
+  await config.writeConfigFile({
+    cloudWorkers: {
+      requiredAgentDevices: { main: { workerType: "managed", profileId, deviceId, workspacePath } },
+      profiles: {
+        [profileId]: {
+          provider: "device",
+          install: "bundle",
+          settings: { device: deviceId, inference: "gateway" },
+        },
+      },
+    },
+  });
+  const identity = mainSessionIdentity("managed-interactive-retry");
+  await upsertSessionEntryCore(
+    { ...identity, storePath },
+    { sessionId: identity.sessionId, updatedAt: Date.now(), deviceFolder: folder },
+  );
+  const capture = () => captureRequiredDeviceDispatchOwner(identity)();
+  let scopedOwner: ReturnType<typeof captureRequiredDeviceDispatchOwner> | undefined;
+  const release = vi.fn();
+  const assertCurrent = vi.fn();
+  const ensurePlacement = vi.fn<
+    Parameters<typeof createRequiredPreparation>[0]["dispatch"]["ensurePlacement"]
+  >(async () => {
+    scopedOwner = captureRequiredDeviceDispatchOwner(identity);
+    expect(scopedOwner()).toEqual({
+      agentId: identity.agentId,
+      storageOwnerAgentId: identity.agentId,
+      sessionKey: identity.sessionKey,
+    });
+    expect(
+      captureRequiredDeviceDispatchOwner({ ...identity, sessionId: "other" })(),
+    ).toBeUndefined();
+    return { assertCurrent, release };
+  });
+  const prepare = createRequiredPreparation({
+    getConfig: config.getRuntimeConfig,
+    dispatch: { ensurePlacement },
+  });
+  expect(capture()).toBeUndefined();
+  await prepare(identity, async () => {
+    expect(capture()).toBeUndefined();
+    expect(scopedOwner).toBeDefined();
+    expect(() => scopedOwner!()).toThrow("owner scope was released");
+  });
+  expect(ensurePlacement).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
+  expect(capture()).toBeUndefined();
 });

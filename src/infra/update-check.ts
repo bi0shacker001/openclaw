@@ -633,7 +633,7 @@ export async function resolveNpmChannelTag(
 ): Promise<NpmTagStatus & { reason?: ExtendedStableFailureReason }> {
   const { channel, ...options } = params;
   const channelTag = channelToNpmTag(channel);
-  if (channel === "stable" && usesForkFeed()) {
+  if ((channel === "stable" || channel === "beta") && usesForkFeed()) {
     const release = await forkRelease(undefined, params.signal);
     return { tag: channelTag, version: release.version };
   }

@@ -91,6 +91,65 @@ def already_at_upstream_tip(sha, parents, tip):
     return True
 
 
+def exact_commit_delta(sha, parent):
+    args = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary", "--no-color"]
+    patch = git(*args, parent, sha).stdout
+    patch_id = subprocess.check_output(["git", "patch-id", "--stable"], input=patch).split()
+    if len(patch_id) != 2:
+        return None
+    paths = git("diff", "--no-renames", "--name-status", "-z", parent, sha).stdout
+    # Patch-id ignores whitespace. Compare exact zero-context changed lines and file/mode
+    # metadata too; only line positions and object IDs from surrounding unchanged data differ.
+    exact = []
+    for line in git(*args, "--unified=0", parent, sha).stdout.splitlines(keepends=True):
+        if line.startswith(b"index "):
+            parts = line.strip().split()
+            exact.append(b"index " + (parts[2] if len(parts) == 3 else b"") + b"\n")
+        elif line.startswith(b"@@ "):
+            exact.append(b"@@\n")
+        else:
+            exact.append(line)
+    return (patch_id[0], paths, b"".join(exact))
+
+
+def integrated_original(sha, parents, canonical):
+    if len(parents) != 1:
+        return None
+    candidates = re.findall(r"^\(cherry picked from commit ([0-9a-f]{40})\)$",
+                            read("show", "-s", "--format=%B", sha), re.MULTILINE)
+    for original in candidates:
+        if original == sha or git("cat-file", "-e", original+"^{commit}", check=False).returncode:
+            continue
+        if git("merge-base", "--is-ancestor", original, canonical, check=False).returncode:
+            continue
+        ancestors = read("show", "-s", "--format=%P", original).split()
+        if len(ancestors) != 1:
+            continue
+        delta = exact_commit_delta(sha, parents[0])
+        if delta is not None and delta == exact_commit_delta(original, ancestors[0]):
+            return original
+    return None
+
+
+def reviewed_resolutions(previous_tip, start, pending):
+    """Canonical human-reviewed conflict resolutions, not upstream commit messages."""
+    if not pending or previous_tip == start:
+        return {}
+    resolved = {}
+    commits = read("log", "--first-parent", "--format=%H", "--grep=^Upstream-Resolved: ",
+                   oid(previous_tip)+".."+oid(start)).splitlines()
+    for commit in commits:
+        if read("show", "-s", "--format=%ce", oid(commit)) == "41898282+github-actions[bot]@users.noreply.github.com":
+            continue
+        message = git("show", "-s", "--format=%B", commit).stdout
+        trailers = subprocess.check_output(["git", "interpret-trailers", "--parse"], input=message)
+        for line in trailers.decode().splitlines():
+            match = re.fullmatch(r"Upstream-Resolved: ([0-9a-f]{40})", line)
+            if match and match.group(1) in pending:
+                resolved.setdefault(match.group(1), commit)
+    return resolved
+
+
 def main(base, upstream, beta):
     if not re.fullmatch(r"\d{4}\.\d+\.\d+-beta\.\d+", beta):
         raise ValueError("Expected an official beta version")
@@ -119,15 +178,21 @@ def main(base, upstream, beta):
     frontier = set(map(oid, state["frontier"]))
     new = read("rev-list", "--topo-order", "--reverse", tip, "--not", *sorted(frontier)).splitlines()
     pending = dict(state["pending"])
+    reviewed = reviewed_resolutions(state["tip"], start, pending)
     results = {}
     builds = []
     for sha in [*pending, *new[:200]]:
         if len(builds) == 200:
             break
         parents = read("show", "-s", "--format=%P", oid(sha)).split()
-        status = pick(sha, parents)
-        if status == "conflict" and already_at_upstream_tip(sha, parents, tip):
-            status = "already-at-upstream-tip"
+        status = "reviewed-resolution:"+reviewed[sha] if sha in reviewed else pick(sha, parents)
+        if status == "conflict":
+            if already_at_upstream_tip(sha, parents, tip):
+                status = "already-at-upstream-tip"
+            else:
+                original = integrated_original(sha, parents, start)
+                if original:
+                    status = "already-integrated-origin:"+original
         print(sha, status)
         results[sha] = status
         if sha not in pending:

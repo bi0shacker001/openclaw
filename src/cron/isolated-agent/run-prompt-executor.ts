@@ -1,4 +1,5 @@
 import { resolveGroupToolPolicy } from "../../agents/agent-tools.policy.js";
+import { trackProcessExit } from "../../agents/bash-process-registry.js";
 import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
@@ -12,6 +13,7 @@ import {
 import { withAdmittedCliCandidate } from "../../agents/embedded-agent-runner/run-entry-cli.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
+import type { RunModelWorkState } from "../../agents/embedded-agent-runner/run/retry-budget.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import {
@@ -166,6 +168,21 @@ export function createCronPromptExecutor(
     hasNewGeneratedMediaTaskForSessionKey(params.runSessionKey, attemptMediaTaskIds);
 
   let sandboxPlacement: CronSandboxPlacement | undefined;
+  let modelWorkState: RunModelWorkState | undefined;
+  const trackCronExecExit = (id: string) =>
+    trackProcessExit(id, {
+      agentId: params.agentId,
+      sessionKey: params.runSessionKey,
+    });
+  const settleBackgroundRecovery = (work: RunModelWorkState) => {
+    for (const receipt of work.cronExecRecoverySessions?.values() ?? []) {
+      if (receipt?.succeeded) {
+        work.pendingCronExecDenial = undefined;
+        work.cronExecRecoverySessions = undefined;
+        return;
+      }
+    }
+  };
 
   const resolveLiveAuth = (provider: string) =>
     resolveProviderIdForAuth(provider, { config: params.cfgWithAgentDefaults }) ===
@@ -322,6 +339,17 @@ export function createCronPromptExecutor(
         ) {
           throw new Error("Scheduled persona jobs cannot use a local CLI runtime.");
         }
+        const work = runOptions.modelWorkState;
+        // A yielded command resumes in a fresh prompt. Carry only unresolved denial evidence.
+        if (work && work !== modelWorkState && modelWorkState?.pendingCronExecDenial) {
+          settleBackgroundRecovery(modelWorkState);
+          work.pendingCronExecDenial = modelWorkState.pendingCronExecDenial;
+          work.cronExecRecoverySessions = modelWorkState.cronExecRecoverySessions;
+        }
+        if (work && trigger === "cron") {
+          work.trackCronExecExit = trackCronExecExit;
+        }
+        modelWorkState = work;
         currentContextSnapshot = undefined;
         const preparedSessionPersisted = canReusePreparedSession;
         canReusePreparedSession = false;
@@ -684,8 +712,13 @@ export function createCronPromptExecutor(
       provider: fallbackResult.provider,
       model: fallbackResult.model,
     });
+    // A background replacement can finish without a poll or a yield wake.
+    if (modelWorkState?.pendingCronExecDenial) {
+      settleBackgroundRecovery(modelWorkState);
+    }
     const completed = {
       runResult: fallbackResult.result,
+      carriedExecDenial: trigger === "cron" ? modelWorkState?.pendingCronExecDenial : undefined,
       currentContextSnapshot,
       fallbackProvider: fallbackResult.provider,
       fallbackModel: fallbackResult.model,

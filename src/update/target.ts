@@ -9,7 +9,7 @@ import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-sou
 import { isExactRegistryVersion } from "../infra/npm-registry-spec.js";
 import { normalizePackageTagInput } from "../infra/package-tag.js";
 import { parseOpenClawReleaseVersion } from "../infra/semver.js";
-import { DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
+import { channelToNpmTag, DEV_BRANCH, type UpdateChannel } from "../infra/update-channels.js";
 import { createNpmMetadataCommandRunner } from "../infra/update-check-package-target.js";
 import { fetchNpmTagVersion, resolveNpmChannelTag } from "../infra/update-check.js";
 import { isFullGitObjectId } from "../infra/update-dev-target.js";
@@ -166,17 +166,23 @@ export async function resolveTarget(params: {
     const requestedTag = params.tag ?? "latest";
     let spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requestedTag });
     if (
-      params.channel === "stable" &&
+      (params.channel === "stable" || params.channel === "beta") &&
       usesForkFeed() &&
       spec === `openclaw@${requestedTag}` &&
-      (!params.tag || isForkVersion(requestedTag))
+      (!params.tag ||
+        requestedTag === channelToNpmTag(params.channel) ||
+        isForkVersion(requestedTag))
     ) {
       const resolve = async (cwd: string): Promise<UpdateTarget> => {
         const {
           manifest,
           archivePath,
           spec: url,
-        } = await downloadForkPackage(cwd, params.tag, timeoutMs);
+        } = await downloadForkPackage(
+          cwd,
+          isForkVersion(requestedTag) ? requestedTag : undefined,
+          timeoutMs,
+        );
         return {
           kind: "package",
           spec: url,
