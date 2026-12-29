@@ -612,77 +612,95 @@ describe("worker turn launcher local placement", () => {
     expect(fx.placements.get(fx.SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
   });
 
-  it("requires the exact admitted persona and signed connection for the native remote-exec sandbox", async () => {
-    await fx.seedActivePlacement();
-    const device = "b".repeat(64);
-    const profile = "main-required";
-    const configured = {
-      session: { store: fx.sessionTarget.storePath },
-      cloudWorkers: {
-        profiles: {
-          [profile]: {
-            provider: "device",
-            install: "bundle" as const,
-            settings: { device, inference: "gateway" },
+  it.each([undefined, "persona", "managed"] as const)(
+    "requires the exact %s persona and signed connection for the native remote-exec sandbox",
+    async (workerType) => {
+      await fx.seedActivePlacement();
+      const device = "b".repeat(64);
+      const profile = "main-required";
+      const workspacePath = "/data/example";
+      const configured = {
+        session: { store: fx.sessionTarget.storePath },
+        cloudWorkers: {
+          profiles: {
+            [profile]: {
+              provider: "device",
+              install: "bundle" as const,
+              settings: { device, inference: "gateway" },
+            },
+          },
+          requiredAgentDevices: {
+            main: {
+              profileId: profile,
+              deviceId: device,
+              ...(workerType ? { workerType, workspacePath } : {}),
+            },
           },
         },
-        requiredAgentDevices: { main: { profileId: profile, deviceId: device } },
-      },
-    };
-    setRuntimeConfigSnapshot(configured);
-    const environment = {
-      ...fx.attachedEnvironment(),
-      providerId: "device",
-      profileId: profile,
-      nodeDeviceId: device,
-      sshEndpoint: null,
-      sharedHost: true,
-      profileSnapshot: {
-        ...fx.attachedEnvironment().profileSnapshot,
-        settings: { device, inference: "gateway" },
-      },
-    };
-    let connected = true;
-    const captureRequiredDeviceTransport = vi.fn(async (requested: string) => {
-      expect(requested).toBe(device);
-      return () => {
-        if (!connected) {
-          throw new Error("signed connection revoked");
-        }
       };
-    });
-    const withRequiredSession: NonNullable<
-      Parameters<typeof fx.createWorkerSessionTurnPlacementProvider>[0]["withRequiredSession"]
-    > = async (_identity, task, authorize) => task(() => authorize?.());
-    const provider = createLauncher({
-      environments: { ...fx.unusedEnvironments(), get: () => environment },
-      captureRequiredDeviceTransport,
-      withRequiredSession,
-    });
-    using cleanup = new DisposableStack();
-    cleanup.defer(installSessionPlacementAdmissionProvider(provider));
-    await expect(provider.prepareSandbox(sandboxInput())).rejects.toThrow();
-    expect(captureRequiredDeviceTransport).not.toHaveBeenCalled();
-    await withRequiredSessionPlacement(sandboxInput(), { config: configured }, async () => {
-      environment.nodeDeviceId = "a".repeat(64);
-      await expect(provider.prepareSandbox(sandboxInput())).rejects.toThrow(
-        "sandbox identity changed",
+      setRuntimeConfigSnapshot(configured);
+      const environment = {
+        ...fx.attachedEnvironment(),
+        providerId: "device",
+        profileId: profile,
+        nodeDeviceId: device,
+        sshEndpoint: null,
+        sharedHost: true,
+        profileSnapshot: {
+          ...fx.attachedEnvironment().profileSnapshot,
+          settings: { device, inference: "gateway" },
+        },
+      };
+      let connected = true;
+      const captureRequiredDeviceTransport = vi.fn(
+        async (
+          requested: string,
+          persona?: { workerType?: "persona" | "managed"; agentId: string; workspacePath: string },
+        ) => {
+          expect(requested).toBe(device);
+          expect(persona).toEqual(
+            workerType ? { workerType, agentId: "main", workspacePath } : undefined,
+          );
+          return () => {
+            if (!connected) {
+              throw new Error("signed connection revoked");
+            }
+          };
+        },
       );
-      environment.nodeDeviceId = device;
-      using prepared = await provider.prepareSandbox(sandboxInput());
-      expect(prepared.sandbox).toMatchObject({
-        backendId: "node",
-        placementNodeId: device,
-        placementExecutionMode: "remote-exec",
+      const withRequiredSession: NonNullable<
+        Parameters<typeof fx.createWorkerSessionTurnPlacementProvider>[0]["withRequiredSession"]
+      > = async (_identity, task, authorize) => task(() => authorize?.());
+      const provider = createLauncher({
+        environments: { ...fx.unusedEnvironments(), get: () => environment },
+        captureRequiredDeviceTransport,
+        withRequiredSession,
       });
-      prepared.assertCurrent();
-      connected = false;
-      expect(prepared.assertCurrent).toThrow("signed connection revoked");
-      connected = true;
-      environment.nodeDeviceId = "a".repeat(64);
-      expect(prepared.assertCurrent).toThrow("sandbox identity changed");
-    });
-  });
+      using cleanup = new DisposableStack();
+      cleanup.defer(installSessionPlacementAdmissionProvider(provider));
+      await expect(provider.prepareSandbox(sandboxInput())).rejects.toThrow();
+      expect(captureRequiredDeviceTransport).not.toHaveBeenCalled();
+      await withRequiredSessionPlacement(sandboxInput(), { config: configured }, async () => {
+        environment.nodeDeviceId = "a".repeat(64);
+        await expect(provider.prepareSandbox(sandboxInput())).rejects.toThrow(
+          "sandbox identity changed",
+        );
+        environment.nodeDeviceId = device;
+        using prepared = await provider.prepareSandbox(sandboxInput());
+        expect(prepared.sandbox).toMatchObject({
+          backendId: "node",
+          placementNodeId: device,
+          placementExecutionMode: "remote-exec",
+        });
+        prepared.assertCurrent();
+        connected = false;
+        expect(prepared.assertCurrent).toThrow("signed connection revoked");
+        connected = true;
+        environment.nodeDeviceId = "a".repeat(64);
+        expect(prepared.assertCurrent).toThrow("sandbox identity changed");
+      });
+    },
+  );
 
   it.each(["current", "placement-replaced", "node-replaced"] as const)(
     "prepares an exact remote sandbox (%s)",

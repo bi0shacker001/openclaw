@@ -48,10 +48,14 @@ function deviceRuntime(params: {
   listCurrentNodes: () => Promise<readonly NodeWorkerSupervisorNodeProof[]>;
   getIssue?: () => NodeRunnerInventoryIssue | undefined;
   now?: () => number;
+  getRequiredAgentDevices?: Parameters<
+    typeof createDeviceWorkerRuntime
+  >[0]["getRequiredAgentDevices"];
 }) {
   const runtime = createDeviceWorkerRuntime({
     getPairedDevice: params.getPairedDevice ?? (async (deviceId) => pairedDevice(deviceId)),
     ...(params.now ? { now: params.now } : {}),
+    getRequiredAgentDevices: params.getRequiredAgentDevices,
   });
   runtime.bindNodeTransport({
     async getCurrentNode(nodeId) {
@@ -230,4 +234,49 @@ describe("device worker provider", () => {
     await expect(provider.inspect(LEASE)).resolves.toEqual({ status: "unknown" });
     await expect(provider.destroy(LEASE)).resolves.toBeUndefined();
   });
+});
+
+it("refuses an unbound managed worker as an ordinary device and observes explicit binding removal", async () => {
+  const node = connectedNode();
+  node.workerHost.persona = {
+    workerType: "managed",
+    agentId: "example",
+    workspacePath: "/data/example",
+  };
+  let bindings: ReturnType<
+    NonNullable<Parameters<typeof createDeviceWorkerRuntime>[0]["getRequiredAgentDevices"]>
+  >;
+  const runtime = deviceRuntime({
+    listCurrentNodes: async () => [node],
+    getRequiredAgentDevices: () => bindings,
+  });
+  await expect(runtime.provider.provision(PROFILE, "operation", AUTHORITY)).rejects.toThrow(
+    /matching persona binding/,
+  );
+  bindings = {
+    example: {
+      workerType: "persona",
+      profileId: "example",
+      deviceId: DEVICE_ID,
+      workspacePath: "/data/example",
+    },
+  };
+  await expect(runtime.provider.provision(PROFILE, "operation", AUTHORITY)).rejects.toThrow(
+    /matching persona binding/,
+  );
+  bindings = {
+    example: {
+      workerType: "managed",
+      profileId: "example",
+      deviceId: DEVICE_ID,
+      workspacePath: "/data/example",
+    },
+  };
+  await expect(runtime.provider.provision(PROFILE, "operation", AUTHORITY)).resolves.toMatchObject({
+    node: { deviceId: DEVICE_ID },
+  });
+  bindings = undefined;
+  await expect(runtime.provider.provision(PROFILE, "operation", AUTHORITY)).rejects.toThrow(
+    /matching persona binding/,
+  );
 });

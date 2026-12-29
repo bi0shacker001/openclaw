@@ -118,6 +118,16 @@ export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOp
     async captureTransport(live: ActiveWorkerPlacement): Promise<() => void> {
       const cfg = getRuntimeConfig();
       if (cfg.cloudWorkers?.requiredAgentDevices === undefined) {
+        const environment = options.environments.get(live.environmentId);
+        // Typed workers are not general-purpose execution targets. Check the
+        // actual connected device even when no persona map is configured.
+        if (
+          environment?.providerId === DEVICE_WORKER_PROVIDER_ID &&
+          environment.nodeDeviceId &&
+          options.captureRequiredDeviceTransport
+        ) {
+          return await options.captureRequiredDeviceTransport(environment.nodeDeviceId);
+        }
         return () => {};
       }
       const assertOwner = captureRequiredWorkerSessionOwner(live);

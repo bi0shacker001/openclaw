@@ -56,13 +56,28 @@ export async function prepareWorkerTurnSandbox(
     return retain(null);
   }
   const assertOwner = captureRequiredWorkerSessionOwner(params);
-  const originalBinding = mapped ? resolveRequiredWorkerBinding(config, assertOwner()) : undefined;
+  const originalOwner = mapped ? assertOwner() : undefined;
+  const originalBinding = mapped ? resolveRequiredWorkerBinding(config, originalOwner) : undefined;
   if (mapped && (!originalBinding || !options.captureRequiredDeviceTransport)) {
     throw new Error("Required persona sandbox lacks signed transport admission");
   }
+  const target = options.environments.get(placement.environmentId);
   const assertTransport = originalBinding
-    ? await options.captureRequiredDeviceTransport!(originalBinding.deviceId)
-    : undefined;
+    ? await options.captureRequiredDeviceTransport!(
+        originalBinding.deviceId,
+        originalBinding.workerType !== undefined
+          ? {
+              workerType: originalBinding.workerType,
+              agentId: originalOwner!.agentId,
+              workspacePath: originalBinding.workspacePath!,
+            }
+          : undefined,
+      )
+    : target?.providerId === DEVICE_WORKER_PROVIDER_ID &&
+        target.nodeDeviceId &&
+        options.captureRequiredDeviceTransport
+      ? await options.captureRequiredDeviceTransport(target.nodeDeviceId)
+      : undefined;
   const assertRequired = () => {
     prepared.assertCurrent();
     const cfg = getRuntimeConfig();
@@ -70,12 +85,14 @@ export async function prepareWorkerTurnSandbox(
       if (cfg.cloudWorkers?.requiredAgentDevices !== undefined) {
         throw new Error("Persona policy changed while preparing sandbox");
       }
+      assertTransport?.();
       return;
     }
     const binding = resolveRequiredWorkerBinding(cfg, assertOwner());
     const environment = options.environments.get(placement.environmentId);
     if (
       !binding ||
+      binding.workerType !== originalBinding.workerType ||
       binding.profileId !== originalBinding.profileId ||
       binding.deviceId !== originalBinding.deviceId ||
       binding.workspacePath !== originalBinding.workspacePath ||
