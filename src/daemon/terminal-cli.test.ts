@@ -590,6 +590,34 @@ describe.skipIf(process.platform === "win32")("Gateway terminal installation", (
     }
   });
 
+  it.each(["default", "work"])(
+    "does not probe inaccessible sibling configurations when %s has an existing PATH command",
+    async (profile) => {
+      const f = await fixture(profile);
+      const operatorBin = await f.operator(".local/bin", "operator");
+      f.env.PATH = `${operatorBin}:/usr/bin:/bin`;
+      const sibling = path.join(f.home, ".openclaw-maintenance", "openclaw.json");
+      await writeFixtureFile(sibling, "operator-maintenance");
+      const originalLstat = fs.lstat.bind(fs);
+      const probe = vi.spyOn(fs, "lstat").mockImplementation((file, ...args) => {
+        if (file === sibling) {
+          return Promise.reject(Object.assign(new Error("Permission denied"), { code: "EACCES" }));
+        }
+        return originalLstat(file, ...args);
+      });
+      await f.install();
+      expect(probe.mock.calls.some(([file]) => file === sibling)).toBe(false);
+      expect(f.warnings.join("\n")).not.toContain("terminal CLI setup failed");
+      expect(await fs.readFile(sibling, "utf8")).toBe("operator-maintenance");
+      await expectMissing(f.launcher);
+      expect(f.execute(path.join(operatorBin, "openclaw"), [])).toBe("operator\n");
+      if (profile === "work") {
+        const selected = path.join(f.home, ".openclaw-work/bin/openclaw");
+        expect(JSON.parse(f.execute(selected, ["qr"]))).toEqual({ profile: "work", args: ["qr"] });
+      }
+    },
+  );
+
   it.each(["file", "symlink"])(
     "preserves an operator-owned %s, including a dangling link",
     async (kind) => {

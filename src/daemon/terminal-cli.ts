@@ -266,7 +266,9 @@ export async function installGatewayTerminalCli(params: {
       !path.basename(path.dirname(path.dirname(selectedPath))).startsWith(".openclaw-");
     const terminalExists = await lstatIfExists(terminal);
     let otherConfigured = false;
-    if (!terminalExists) {
+    // An existing selected command already establishes the terminal default. Do not probe
+    // unrelated profile configuration merely to reach that same decision.
+    if (!terminalExists && !selectedOther) {
       for (const name of await fs.readdir(home)) {
         if (
           (name === ".openclaw" || name.startsWith(".openclaw-")) &&
