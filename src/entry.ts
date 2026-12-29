@@ -3,6 +3,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { format } from "node:util";
 import { formatErrorStackWithMessage } from "@openclaw/normalization-core/error-coercion";
+import { getCliParentPid } from "../cli-parent-lifetime.mjs";
 import {
   recoverWindowsNpmLauncherRuntime,
   watchCliRespawnParent,
@@ -13,7 +14,10 @@ import { hasFlag, isRootHelpInvocation } from "./cli/argv.js";
 import { parseCliContainerArgs, resolveCliContainerTarget } from "./cli/container-target.js";
 import { resolveCliDatabaseProcessRole } from "./cli/database-process-role.js";
 import { CliArgumentError } from "./cli/expected-cli-error.js";
-import { shouldPreserveGatewayProcessArgv } from "./cli/gateway-run-argv.js";
+import {
+  isGatewayRunInvocationArgv,
+  shouldPreserveGatewayProcessArgv,
+} from "./cli/gateway-run-argv.js";
 import { tryOutputPrecomputedCommandHelp } from "./cli/precomputed-help.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "./cli/profile.js";
 import { isNativeHookRelayArgv } from "./cli/respawn-policy.js";
@@ -38,6 +42,7 @@ import { installDatabaseProcessRole } from "./infra/database-engine/admission-sc
 import { normalizeEnv } from "./infra/env.js";
 import { fsSafeEnvInput } from "./infra/fs-safe-env.js";
 import { isMainModule } from "./infra/is-main.js";
+import { captureParentManagedGatewayExecutionMode } from "./infra/managed-gateway-mode.js";
 import { ensureOpenClawExecMarkerOnProcess } from "./infra/openclaw-exec-env.js";
 import "./shared/detached-async-context.js";
 import { installProcessWarningFilter } from "./infra/warning-filter.js";
@@ -49,6 +54,12 @@ import {
 import { defaultRuntime, ExitError } from "./runtime.js";
 
 const inheritedRuntimeEnv = { ...process.env };
+captureParentManagedGatewayExecutionMode(
+  inheritedRuntimeEnv,
+  getCliParentPid() === process.ppid && Boolean(process.channel),
+  isGatewayRunInvocationArgv(process.argv) &&
+    !resolveCliArgvInvocation(process.argv).hasHelpOrVersion,
+);
 
 const ENTRY_WRAPPER_PAIRS = [
   { wrapperBasename: "openclaw.mjs", entryBasename: "entry.js" },

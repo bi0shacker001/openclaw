@@ -98,6 +98,16 @@ parent connection closes; reconnecting never starts it without another explicit
 parent command. The node supervises the process and reports failure without
 restarting it. Child channel ingress, cron and Gmail watcher are disabled via
 native runtime options. Unconfigured profiles and port collisions fail normally.
+The launch sets the runtime marker `OPENCLAW_MANAGED_GATEWAY_CHILD=1` (never
+inherited from the node environment). It is an execution-only runtime mode, not
+an authentication policy: at startup the child skips restart-marker recovery,
+durable process registration, startup observers (session resume, agent deletion,
+subagent recovery, hooks), pending delivery and upstream monitoring recovery, the
+`gateway:startup` internal hook and the restart-sentinel wake, while database
+preparation, model preparation, health and readiness stay normal. Limitations:
+this does not change plugin loading or command admission, and work queued
+elsewhere in the profile is neither recovered nor discarded until a normal
+Gateway runs that profile.
 This enables parent-commanded process lifecycle only; it does not yet provide
 parent session routing, remote delegation, resource sharing or a fully stripped
 down Gateway runtime.

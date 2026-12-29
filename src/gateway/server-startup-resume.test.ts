@@ -431,3 +431,105 @@ it("admits startup sends ahead of unrelated recovery and preserves session input
   );
   expect(errors).toEqual([]);
 });
+
+it(
+  "keeps managed startup pending work intact and accepts explicit work",
+  { timeout: 120_000 },
+  async ({ signal }) => {
+    const state = await createProductState("parent-managed-startup-recovery");
+    const errors: unknown[] = [];
+    const calls: string[] = [];
+    const providerServer = productProvider(errors, (body, response) => {
+      const kind = body.includes("The Gateway restarted while you were working.")
+        ? "recovery"
+        : body.includes("EXPLICIT_FRESH_WORK")
+          ? "explicit"
+          : "other";
+      calls.push(kind);
+      writeOpenAiResponsesText(response, {
+        text: "Synthetic reply.",
+        responseId: `response-${calls.length}`,
+        messageId: `message-${calls.length}`,
+      });
+    });
+    using observeRecovery = vi.spyOn(restartResume, "resumeMarkedSessions");
+    await using cleanup = new AsyncDisposableStack();
+    cleanup.defer(() => state.cleanup());
+    cleanup.defer(() => closeProvider(providerServer));
+    const runExecution = await observeGatewayRunExecution();
+    cleanup.defer(() => runExecution.restore());
+    const previous = process.env.OPENCLAW_MANAGED_GATEWAY_CHILD;
+    process.env.OPENCLAW_MANAGED_GATEWAY_CHILD = "1";
+    cleanup.defer(() => {
+      if (previous === undefined) {
+        delete process.env.OPENCLAW_MANAGED_GATEWAY_CHILD;
+      } else {
+        process.env.OPENCLAW_MANAGED_GATEWAY_CHILD = previous;
+      }
+    });
+    const model = productModelConfig(
+      state.workspaceDir,
+      buildMockOpenAiResponsesProvider(await listenProvider(providerServer), "managed-startup"),
+    );
+    const cfg = {
+      cron: { enabled: false },
+      agents: { defaults: model.defaults, entries: { main: {} } },
+      models: model.models,
+      plugins: { slots: { memory: "none" } },
+      tools: { profile: "minimal" },
+      gateway: { auth: { mode: "token", token: "synthetic-startup-token" } },
+    } satisfies OpenClawConfig;
+    await state.writeConfig(cfg);
+    const person = ensureProfileForEmail("managed-startup@example.test");
+    const operatorSource = await recordedStartupRequester(
+      state.stateDir,
+      cfg,
+      person.id,
+      "main",
+      "internal",
+    );
+    const pending = { agentId: "main", sessionKey: "agent:main:managed-pending" };
+    const fresh = { agentId: "main", sessionKey: "agent:main:managed-fresh" };
+    for (const target of [pending, fresh]) {
+      replaceSessionEntrySync(target, {
+        sessionId: target.sessionKey.replaceAll(":", "-"),
+        updatedAt: Date.now(),
+      });
+    }
+    replaceSessionEntrySync(pending, {
+      ...loadExactSessionEntry(pending)!.entry,
+      resumeAfterRestart: { operatorSource },
+    });
+    expect(loadExactSessionEntry(pending)?.entry.resumeAfterRestart).toBeDefined();
+    const gateway = await startGatewayWithClient({
+      cfg,
+      configPath: state.configPath,
+      token: "synthetic-startup-token",
+      scopes: ["operator.admin"],
+      sidecarStartup: "defer",
+    });
+    cleanup.defer(async () => {
+      await disconnectGatewayClient(gateway.client);
+      await gateway.server.close();
+    });
+    const explicit = await gateway.client.request<{ runId: string }>(
+      "chat.send",
+      {
+        agentId: "main",
+        sessionKey: fresh.sessionKey,
+        message: "EXPLICIT_FRESH_WORK",
+        idempotencyKey: "explicit-fresh",
+      },
+      { timeoutMs: 30_000 },
+    );
+    await withinTest(runExecution.waitForCompletion(explicit.runId), signal);
+    expect(
+      await gateway.client.request("agent.wait", { runId: explicit.runId, timeoutMs: 0 }),
+    ).toMatchObject({ status: "ok" });
+    expect(calls).toContain("explicit");
+    expect(observeRecovery).not.toHaveBeenCalled();
+    expect(calls).not.toContain("recovery");
+    expect(loadExactSessionEntry(pending)?.entry.resumeAfterRestart).toBeDefined();
+    expect(errors).toEqual([]);
+  },
+);

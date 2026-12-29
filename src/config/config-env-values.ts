@@ -19,6 +19,7 @@ export function isConfigRuntimeEnvVarAllowed(key: string, value: string): boolea
     upperKey !== "OPENCLAW_CONFIG_READONLY_NOTICE" &&
     upperKey !== "OPENCLAW_DISABLE_GATEWAY_LOCAL_TERMINALS" &&
     upperKey !== "OPENCLAW_DISABLE_CRON_HOST_EXECUTION" &&
+    upperKey !== "OPENCLAW_MANAGED_GATEWAY_CHILD" &&
     upperKey !== "OPENCLAW_DEV_RELOAD_BUNDLED_PLUGINS" &&
     upperKey !== "OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR" &&
     !isDangerousHostEnvVarName(key) &&

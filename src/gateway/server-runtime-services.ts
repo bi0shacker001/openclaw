@@ -10,6 +10,7 @@ import {
 import { computeBackoffMs } from "../infra/delivery-recovery.shared.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { isMemoryPressureHigh } from "../infra/host-memory.js";
+import { isParentManagedGatewayExecution } from "../infra/managed-gateway-mode.js";
 import type { DeliverOutboundPayloadsParams } from "../infra/outbound/deliver.js";
 import {
   schedulePendingSessionDeliveries,
@@ -510,7 +511,7 @@ export function activateGatewayScheduledServices(params: {
   log: GatewayRuntimeServiceLogger;
   resolveGatewayContext?: GatewayContextResolver;
 }): { stopScheduledServices: () => Promise<void>; stopDeliveryRecovery: () => Promise<void> } {
-  if (params.minimalTestGateway) {
+  if (params.minimalTestGateway || isParentManagedGatewayExecution()) {
     return {
       stopScheduledServices: async () => {},
       stopDeliveryRecovery: async () => {},

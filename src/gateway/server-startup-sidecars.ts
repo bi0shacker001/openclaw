@@ -6,6 +6,7 @@ import {
   type DeliveryQueueStateContext,
 } from "../infra/delivery-queue-state-context.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { isParentManagedGatewayExecution } from "../infra/managed-gateway-mode.js";
 import { hasRestartSentinel } from "../infra/restart-sentinel.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PluginRegistry } from "../plugins/registry.js";
@@ -215,8 +216,10 @@ export async function startGatewaySidecars(params: {
       params.log.warn(`plugin services failed to start: ${String(err)}`);
     }
   });
+  const parentManaged = isParentManagedGatewayExecution();
+  // Parent-managed execution never dispatches the autonomous gateway:startup hook.
   const shouldDispatchGatewayStartupInternalHook =
-    internalHooksConfigured || (await hasGatewayStartupInternalHookListeners());
+    !parentManaged && (internalHooksConfigured || (await hasGatewayStartupInternalHookListeners()));
   if (params.shouldCreatePostReadySidecars?.() === false) {
     return 0;
   }
@@ -303,7 +306,7 @@ export async function startGatewaySidecars(params: {
   scheduleSidecar({
     name: "sidecars.restart-sentinel",
     run: async (isStopped) => {
-      if (process.env.VITEST || process.env.NODE_ENV === "test" || isStopped()) {
+      if (parentManaged || process.env.VITEST || process.env.NODE_ENV === "test" || isStopped()) {
         return;
       }
       if (!(await hasRestartSentinel(restartSentinelContext.workerContext.environment))) {
