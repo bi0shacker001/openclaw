@@ -32,7 +32,7 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git config credential.https://github.com.helper '!gh auth git-credential'
-          python3 -I .github/fork-sync.py 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git
+          git cat-file blob 30161128a5ccc25a96526c22bdad2e6632c6d916 | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git
 
   revisions:
     needs: sync

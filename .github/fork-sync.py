@@ -8,11 +8,11 @@ import sys
 
 CHANNEL = "refs/heads/omw/develop"
 STATE = "refs/heads/omw/sync-state"
-PROTECTED = [".github/workflows", ".github/fork-sync.py"]
+WORKFLOWS = ".github/workflows"
 
 
 def git(*args, check=True):
-    return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", *args],
+    return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false", *args],
                           check=check, stdout=subprocess.PIPE)
 
 
@@ -29,30 +29,42 @@ def oid(value):
 def pick(sha, parents):
     if git("merge-base", "--is-ancestor", sha, "HEAD", check=False).returncode == 0:
         return "already-integrated"
-    if len(parents) > 1:
-        if len(parents) == 2:
-            result = git("merge-tree", "--write-tree", *parents, check=False)
-            if result.returncode == 0 and result.stdout.strip().decode() == read("rev-parse", sha+"^{tree}"):
+    source = sha
+    mainline = []
+    if len(parents) == 2:
+        result = git("merge-tree", "--write-tree", *parents, check=False)
+        if result.returncode == 0:
+            automatic = oid(result.stdout.decode().strip())
+            actual = read("rev-parse", sha+"^{tree}")
+            if automatic == actual:
                 return "merge-parents"
-        return "review-merge"
-    if not read("diff-tree", "--root", "--no-commit-id", "-r", sha):
-        return "empty"
-    if read("diff-tree", "--root", "--no-commit-id", "-r", sha, "--", *PROTECTED):
-        return "review-workflow"
-    result = git("cherry-pick", "-x", sha, check=False)
+            baseline = read("commit-tree", automatic, "-m", "Automatic merge")
+            source = read("commit-tree", actual, "-p", baseline, "-m", "Merge resolution")
+        elif result.returncode != 1:
+            raise RuntimeError("Cannot reconstruct merge")
+    if len(parents) > 1 and source == sha:
+        mainline = ["-m", "1"]
+        if read("rev-parse", parents[0]+"^{tree}") == read("rev-parse", sha+"^{tree}"):
+            return "unrepresentable-merge"
+    elif len(parents) < 2:
+        if not read("diff-tree", "--root", "--no-commit-id", "-r", sha):
+            return "empty"
+    result = git("cherry-pick", "-x", *mainline, source, check=False)
     staged = read("write-tree") if not git("ls-files", "-u", "-z").stdout else None
     if result.returncode:
         if result.returncode != 1:
             raise RuntimeError("Cherry-pick failed outside conflict handling")
-        if read("rev-parse", "CHERRY_PICK_HEAD") != sha:
+        if read("rev-parse", "CHERRY_PICK_HEAD") != source:
             raise RuntimeError("Unexpected cherry-pick failure")
         if staged and staged != read("rev-parse", "HEAD^{tree}"):
             raise RuntimeError("Unexpected staged changes")
         git("cherry-pick", "--abort")
         return "already-applied" if staged else "conflict"
-    if read("diff", "--name-only", "HEAD^", "HEAD", "--", *PROTECTED):
+    if read("diff", "--name-only", "HEAD^", "HEAD", "--", WORKFLOWS):
         git("reset", "--hard", "HEAD^")
-        return "review-workflow"
+        return "workflow-permission"
+    if source != sha:
+        git("commit", "--amend", "-C", sha, "--trailer", "Upstream-Commit: "+sha)
     return read("rev-parse", "HEAD")
 
 
@@ -91,18 +103,25 @@ def main(base, upstream):
         if sha not in pending:
             frontier.difference_update(parents)
             frontier.add(sha)
-        if status in ("conflict", "review-merge", "review-workflow"):
+        if status in ("conflict", "unrepresentable-merge", "workflow-permission"):
             pending[sha] = status
         else:
             pending.pop(sha, None)
         if len(status) == 40:
             builds.append(status)
+    for sha, reason in pending.items():
+        if reason == "workflow-permission":
+            print(f"::warning::{sha} needs a workflow-authorized push. Retrying next sync.")
+        elif reason == "unrepresentable-merge":
+            print(f"::warning::{sha} has no isolated merge delta. Retrying next sync.")
     if not new and not builds and pending == state["pending"]:
         return
     record = dict(frontier=sorted(frontier), pending=pending, tip=read("rev-parse", "HEAD"),
                   upstream=tip, results=results)
     tree = subprocess.check_output(["git", "mktree"], input=b"").decode().strip()
-    checkpoint = read("commit-tree", tree, *parent, "-m", json.dumps(record))
+    checkpoint = subprocess.check_output(
+        ["git", "commit-tree", tree, *parent], input=json.dumps(record), text=True
+    ).strip()
     refs = [checkpoint+":"+STATE]
     if builds:
         refs.append("HEAD:"+CHANNEL)
