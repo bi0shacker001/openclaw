@@ -68,6 +68,29 @@ def pick(sha, parents):
     return read("rev-parse", "HEAD")
 
 
+def already_at_upstream_tip(sha, parents, tip):
+    """Every path changed by this commit is already byte-identical at the selected beta tip.
+
+    Include every merge parent and both sides of renames (no rename detection), and treat
+    missing paths as absent in both trees. Never infer this from an approximate patch match.
+    """
+    paths = set()
+    for parent in parents or [None]:
+        args = ["diff-tree", "-r", "--no-commit-id", "--name-only", "--no-renames", "-z"]
+        args += [parent, sha] if parent else ["--root", sha]
+        paths.update(item for item in git(*args).stdout.split(b"\0") if item)
+    if not paths:
+        return False
+    # Keep pathspecs literal and argv bounded even for a large merge/release commit.
+    names = [os.fsdecode(item) for item in sorted(paths)]
+    for i in range(0, len(names), 128):
+        batch = names[i:i + 128]
+        args = ["--literal-pathspecs", "ls-tree", "-r", "-z"]
+        if git(*args, "HEAD", "--", *batch).stdout != git(*args, tip, "--", *batch).stdout:
+            return False
+    return True
+
+
 def main(base, upstream, beta):
     if not re.fullmatch(r"\d{4}\.\d+\.\d+-beta\.\d+", beta):
         raise ValueError("Expected an official beta version")
@@ -103,6 +126,8 @@ def main(base, upstream, beta):
             break
         parents = read("show", "-s", "--format=%P", oid(sha)).split()
         status = pick(sha, parents)
+        if status == "conflict" and already_at_upstream_tip(sha, parents, tip):
+            status = "already-at-upstream-tip"
         print(sha, status)
         results[sha] = status
         if sha not in pending:
