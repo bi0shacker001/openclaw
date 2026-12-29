@@ -33,6 +33,7 @@ import { waitForReplyRunSuccessorAdmission } from "../../sessions/session-contro
 import { getSessionRepositoryWorkspaceStore } from "../../state/session-repository-workspaces.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
+import { captureRequiredDeviceTransportProof } from "./required-device-transport.js";
 import {
   createLauncher,
   expectUncalled,
@@ -699,6 +700,61 @@ describe("worker turn launcher local placement", () => {
         environment.nodeDeviceId = "a".repeat(64);
         expect(prepared.assertCurrent).toThrow("sandbox identity changed");
       });
+    },
+  );
+
+  it.each(["managed", "ordinary"] as const)(
+    "checks the actual %s worker before an unbound remote sandbox",
+    async (kind) => {
+      await fx.seedActivePlacement();
+      setRuntimeConfigSnapshot({ session: { store: fx.sessionTarget.storePath } });
+      const device = "paired-node-1";
+      const environment = {
+        ...fx.attachedEnvironment(),
+        providerId: "device",
+        nodeDeviceId: device,
+        sshEndpoint: null,
+        sharedHost: true,
+      };
+      const captureRequiredDeviceTransport = vi.fn((requiredDeviceId: string) =>
+        captureRequiredDeviceTransportProof({
+          requiredDeviceId,
+          getCurrentNode: async () => ({
+            nodeId: device,
+            connId: "connection",
+            pairingIdentity: "signed-identity",
+            pairingGeneration: "generation",
+            workerHost:
+              kind === "managed"
+                ? {
+                    persona: {
+                      workerType: "managed" as const,
+                      agentId: "example",
+                      workspacePath: "/data/example",
+                    },
+                  }
+                : {},
+          }),
+          isCurrent: () => true,
+        }),
+      );
+      const provider = createLauncher({
+        environments: {
+          ...fx.unusedEnvironments(),
+          get: () => environment,
+          resolveSshIdentity: undefined,
+        },
+        captureRequiredDeviceTransport,
+      });
+      if (kind === "managed") {
+        await expect(provider.prepareSandbox(sandboxInput())).rejects.toThrow(
+          /identity or workspace mismatch/,
+        );
+      } else {
+        using prepared = await provider.prepareSandbox(sandboxInput());
+        expect(prepared.sandbox).toMatchObject({ backendId: "node", placementNodeId: device });
+      }
+      expect(captureRequiredDeviceTransport).toHaveBeenCalledWith(device);
     },
   );
 
