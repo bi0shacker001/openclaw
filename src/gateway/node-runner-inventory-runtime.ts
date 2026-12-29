@@ -350,6 +350,8 @@ export function isNodeWorkerSupervisorProofCurrent(
   return (
     current?.pairingIdentity === proof.pairingIdentity &&
     current.pairingGeneration === proof.pairingGeneration &&
+    current.workerHost.persona?.agentId === proof.workerHost.persona?.agentId &&
+    current.workerHost.persona?.workspacePath === proof.workerHost.persona?.workspacePath &&
     current.clientId === proof.clientId &&
     current.clientMode === proof.clientMode &&
     current.protocolFeature === proof.protocolFeature &&

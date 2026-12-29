@@ -64,7 +64,10 @@ export type WorkerTurnAdmissionOptions = {
     assertCurrent: () => void;
   }) => Promise<void>;
   withRequiredSession?: RequiredSessionPlacementAdmission;
-  captureRequiredDeviceTransport?: (deviceId: string) => Promise<() => void>;
+  captureRequiredDeviceTransport?: (
+    deviceId: string,
+    persona?: { agentId: string; workspacePath: string },
+  ) => Promise<() => void>;
 };
 
 export async function admitWorkerTurn(
@@ -123,10 +126,17 @@ export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOp
       if (!options.captureRequiredDeviceTransport) {
         throw new Error("Required persona transport proof is unavailable");
       }
-      const assertTransport = await options.captureRequiredDeviceTransport(binding.deviceId);
+      const assertTransport =
+        binding.workerType === "persona"
+          ? await options.captureRequiredDeviceTransport(binding.deviceId, {
+              agentId: owner.agentId,
+              workspacePath: binding.workspacePath!,
+            })
+          : await options.captureRequiredDeviceTransport(binding.deviceId);
       return () => {
         const current = resolveRequiredWorkerBinding(getRuntimeConfig(), assertOwner());
         if (
+          current?.workerType !== binding.workerType ||
           current?.profileId !== binding.profileId ||
           current?.deviceId !== binding.deviceId ||
           current?.workspacePath !== binding.workspacePath

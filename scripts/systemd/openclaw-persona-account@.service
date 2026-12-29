@@ -1,0 +1,12 @@
+[Unit]
+Description=Provision persistent OpenClaw persona account %i
+Before=openclaw-persona@%i.service
+AssertPathExists=/etc/openclaw/personas/%i/sysusers.conf
+AssertPathExists=/etc/openclaw/personas/%i/tmpfiles.conf
+AssertPathExists=/etc/openclaw/personas/%i/worker.env
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=systemd-sysusers /etc/openclaw/personas/%i/sysusers.conf
+ExecStart=systemd-tmpfiles --create /etc/openclaw/personas/%i/tmpfiles.conf

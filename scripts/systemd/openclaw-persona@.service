@@ -1,0 +1,27 @@
+[Unit]
+Description=OpenClaw persona worker %i
+Requires=openclaw-persona-account@%i.service
+After=openclaw-persona-account@%i.service network-online.target
+Wants=network-online.target
+
+[Service]
+User=%i
+Group=%i
+Environment=OPENCLAW_PERSONA_USER=%i
+EnvironmentFile=/etc/openclaw/personas/%i/worker.env
+WorkingDirectory=~
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+ExecStart=openclaw node run --session-host
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=multi-user.target

@@ -79,6 +79,7 @@ export const RequiredAgentDevicesSchema = z
   .record(
     z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
     z.strictObject({
+      workerType: z.literal("persona").optional(),
       profileId: CloudWorkerProfileIdSchema,
       deviceId: z.string().regex(/^[a-f0-9]{64}$/),
       workspacePath: z.string().min(2).max(4096).optional(),

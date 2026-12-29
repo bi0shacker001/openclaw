@@ -31,6 +31,7 @@ import { NODE_HOST_STATS_EVENT, NODE_HOST_STATS_INTERVAL_MS } from "../shared/no
 import type { NodeHostClient } from "./client.js";
 import { sampleNodeHostStats, sampleNodeHostStatsDetails } from "./host-stats.js";
 import { buildNodeEventParams } from "./node-event-params.js";
+import { readPersonaWorker } from "./persona-worker.js";
 import type { prepareNodeHostRuntime, NodeHostInventory } from "./runtime.js";
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareNodeHostRuntime>>;
@@ -95,6 +96,7 @@ export function startNodeHostConnection({
   onWorkerHostingChanged?: (enabled: boolean) => void;
   writeStderrLine: (message: string) => void;
 }) {
+  const persona = readPersonaWorker();
   let publicationClient = client;
   let workerHostingEnabled = prepared.workerHostingEnabled;
   let workerHostingDisabledReason = prepared.workerHostingDisabledReason;
@@ -312,6 +314,7 @@ export function startNodeHostConnection({
         workerHost: hostingCapacity
           ? {
               enabled: true,
+              ...(persona ? { persona } : {}),
               capacity: {
                 total: hostingCapacity.total,
                 available: hostingCapacity.available,

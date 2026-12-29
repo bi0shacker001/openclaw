@@ -101,3 +101,21 @@ describe("required persona dispatch authority across independent transport callb
     expect(() => assertion?.()).toThrow(/scope was released/);
   });
 });
+
+it("requires the dedicated worker and the bound owner and workspace", async () => {
+  const persona = { agentId: "example", workspacePath: "/data/example" };
+  const capture = (actual?: typeof persona) =>
+    captureRequiredDeviceTransportProof({
+      requiredDeviceId: first.nodeId,
+      persona,
+      getCurrentNode: async () => ({
+        ...first,
+        workerHost: { persona: actual && { ...actual, workerType: "persona" as const } },
+      }),
+      isCurrent: () => true,
+    });
+  await expect(capture()).rejects.toThrow(/mismatch/);
+  await expect(capture({ ...persona, agentId: "other" })).rejects.toThrow(/mismatch/);
+  await expect(capture({ ...persona, workspacePath: "/other" })).rejects.toThrow(/mismatch/);
+  expect(await capture(persona)).toBeTypeOf("function");
+});
