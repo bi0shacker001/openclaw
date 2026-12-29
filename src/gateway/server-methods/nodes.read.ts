@@ -69,13 +69,26 @@ async function listNodesForClient(params: {
   const { nodes: preparedNodes, connectedNodes } = await readKnownNodeCatalog(
     params.context.nodeRegistry,
   );
-  const inventory = withSshNodes(preparedNodes, params.context.getRuntimeConfig());
+  const cfg = params.context.getRuntimeConfig();
+  const managedBindings = new Map(
+    Object.entries(cfg.cloudWorkers?.requiredAgentDevices ?? {})
+      .filter(([, binding]) => binding.workerType === "managed")
+      .map(([agentId, binding]) => [binding.deviceId, agentId]),
+  );
+  const inventory = withSshNodes(preparedNodes, cfg);
   const catalogNodes = params.nodeId
     ? inventory.filter((node) => node.nodeId === params.nodeId)
     : inventory;
-  const nodes = catalogNodes.map((node) =>
-    node.nodeId === localNodeId ? Object.assign({}, node, { gatewayLocal: true }) : node,
-  );
+  const nodes = catalogNodes.map((node) => {
+    const managedBindingAgentId = node.paired ? managedBindings.get(node.nodeId) : undefined;
+    return node.nodeId === localNodeId || managedBindingAgentId !== undefined
+      ? {
+          ...node,
+          ...(node.nodeId === localNodeId ? { gatewayLocal: true } : {}),
+          ...(managedBindingAgentId !== undefined ? { managedBindingAgentId } : {}),
+        }
+      : node;
+  });
   if (nodeInvokePolicy.canReadPendingNodePairing(params.client)) {
     return { nodes, connectedNodes };
   }

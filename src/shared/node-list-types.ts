@@ -35,6 +35,8 @@ export type NodeListNode = NodeIdentityMetadata & {
   computerUse?: ComputerUseCapabilityDescriptor;
   sessionHost?: boolean;
   workerHost?: { deviceFolders?: true; requesterProcessStop?: boolean; managedAgentId?: string };
+  /** Durable configured lock; not evidence that the worker is currently connected. */
+  managedBindingAgentId?: string;
   workerSlots?: WorkerSlotSummary;
   hostStats?: NodeHostStats;
   workerBundle?: NodeWorkerBundleStatus;
