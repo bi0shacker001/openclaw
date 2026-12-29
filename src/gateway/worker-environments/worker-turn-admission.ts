@@ -119,7 +119,9 @@ export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOp
     async captureTransport(live: ActiveWorkerPlacement): Promise<() => void> {
       const cfg = getRuntimeConfig();
       if (cfg.cloudWorkers?.requiredAgentDevices === undefined) {
-        const environment = options.environments.get(live.environmentId);
+        const environment = options.captureRequiredDeviceTransport
+          ? options.environments.get(live.environmentId)
+          : undefined;
         // Typed workers are not general-purpose execution targets. Check the
         // actual connected device even when no persona map is configured.
         if (
