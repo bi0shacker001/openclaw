@@ -150,6 +150,56 @@ def reviewed_resolutions(previous_tip, start, pending):
     return resolved
 
 
+def shallow_oids():
+    path = read("rev-parse", "--git-path", "shallow")
+    if not os.path.exists(path):
+        return set()
+    with open(path) as file:
+        return set(map(oid, file.read().splitlines()))
+
+
+def complete_new_commits(tip, frontier):
+    traversal = git("rev-list", "--topo-order", "--reverse", tip, "--not", *frontier, check=False)
+    if traversal.returncode:
+        return None
+    new = traversal.stdout.decode().splitlines()
+    return None if shallow_oids().intersection(new) else new
+
+
+def fetch_beta_history(base, start, state, upstream, beta):
+    """Bound shallow history transfers and prove the selected traversal has no cut edges.
+
+    A frontier-reachable shallow boundary is safe: that history was processed in an
+    earlier atomic checkpoint. A boundary in the new traversal is never safe.
+    Exact original-main ancestry can still be unavailable; that proof remains held.
+    """
+    frontier = sorted(map(oid, state["frontier"]))
+    ref = "refs/tags/v" + beta
+    expected = None
+    attempts = (1024, 2048, 4096) if shallow_oids() else (None,)
+    for increment in attempts:
+        args = ["fetch", "--no-tags", "--progress"]
+        if increment is not None:
+            args += ["--deepen=" + str(increment)]
+        git(*args, upstream, ref)
+        tip = oid(read("rev-parse", "FETCH_HEAD^{commit}"))
+        if expected is not None and tip != expected:
+            raise ValueError("Beta tag moved during fetch")
+        expected = tip
+        # Shallow metadata can alter reachable ancestry; repeat canonical proofs after
+        # the official fetch. Never certify a checkpoint from an incomplete graph.
+        if any(git("merge-base", "--is-ancestor", ancestor, start, check=False).returncode
+               for ancestor in (base, oid(state["tip"]))):
+            raise RuntimeError("Canonical ancestry proof lost")
+        if git("merge-base", base, tip, check=False).returncode:
+            continue
+        new = complete_new_commits(tip, frontier)
+        if new is not None:
+            return tip, new
+        print("Official beta traversal not proven complete; deepening exact ref", flush=True)
+    raise RuntimeError("Cannot prove complete official beta traversal within bounded history fetch")
+
+
 def main(base, upstream, beta):
     if not re.fullmatch(r"\d{4}\.\d+\.\d+-beta\.\d+", beta):
         raise ValueError("Expected an official beta version")
@@ -168,15 +218,12 @@ def main(base, upstream, beta):
         parent = ["-p", old]
         state = json.loads(read("show", "-s", "--format=%B", old))
         git("merge-base", "--is-ancestor", oid(state["tip"]), start)
-    git("fetch", "--no-tags", upstream, "refs/tags/v"+beta)
-    tip = oid(read("rev-parse", "FETCH_HEAD^{commit}"))
+    tip, new = fetch_beta_history(base, start, state, upstream, beta)
     if json.loads(read("show", tip+":package.json"))["version"] != beta:
         raise ValueError("Beta tag and source manifest disagree")
-    git("merge-base", base, tip)
     if state.get("beta") == beta and state["upstream"] != tip:
         raise ValueError("Beta tag moved")
     frontier = set(map(oid, state["frontier"]))
-    new = read("rev-list", "--topo-order", "--reverse", tip, "--not", *sorted(frontier)).splitlines()
     pending = dict(state["pending"])
     reviewed = reviewed_resolutions(state["tip"], start, pending)
     results = {}
@@ -184,6 +231,11 @@ def main(base, upstream, beta):
     for sha in [*pending, *new[:200]]:
         if len(builds) == 200:
             break
+        if sha in pending and (sha in shallow_oids() or
+                               git("cat-file", "-e", oid(sha)+"^{commit}", check=False).returncode):
+            print(sha, pending[sha], "(exact prior source history unavailable; remains held)", flush=True)
+            results[sha] = pending[sha]
+            continue
         parents = read("show", "-s", "--format=%P", oid(sha)).split()
         status = "reviewed-resolution:"+reviewed[sha] if sha in reviewed else pick(sha, parents)
         if status == "conflict":
@@ -193,7 +245,7 @@ def main(base, upstream, beta):
                 original = integrated_original(sha, parents, start)
                 if original:
                     status = "already-integrated-origin:"+original
-        print(sha, status)
+        print(sha, status, flush=True)
         results[sha] = status
         if sha not in pending:
             frontier.difference_update(parents)
