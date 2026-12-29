@@ -236,6 +236,105 @@ describe("device worker provider", () => {
   });
 });
 
+describe("configured managed binding enforcement", () => {
+  const managedBinding = (deviceId = DEVICE_ID, workspacePath = "/data/example") => ({
+    workerType: "managed" as const,
+    profileId: "example",
+    deviceId,
+    workspacePath,
+  });
+  const nodeWithPersona = (persona?: NodeWorkerSupervisorNodeProof["workerHost"]["persona"]) => {
+    const node = connectedNode();
+    if (persona) {
+      node.workerHost.persona = persona;
+    }
+    return node;
+  };
+  const runtimeFor = (
+    node: NodeWorkerSupervisorNodeProof,
+    bindings: ReturnType<
+      NonNullable<Parameters<typeof createDeviceWorkerRuntime>[0]["getRequiredAgentDevices"]>
+    >,
+  ) =>
+    deviceRuntime({
+      listCurrentNodes: async () => [node],
+      getRequiredAgentDevices: () => bindings,
+    });
+
+  it("keeps ordinary nodes available when no managed binding targets the device", async () => {
+    const runtime = runtimeFor(nodeWithPersona(), {
+      other: managedBinding("other-device"),
+      persona: { ...managedBinding(), workerType: "persona" },
+    });
+    await expect(runtime.resolveAvailability(DEVICE_ID)).resolves.toMatchObject({
+      available: true,
+    });
+    await expect(
+      runtime.provider.provision(PROFILE, "operation", AUTHORITY),
+    ).resolves.toMatchObject({ node: { deviceId: DEVICE_ID } });
+  });
+
+  it("accepts the exact managed persona for its configured binding", async () => {
+    const runtime = runtimeFor(
+      nodeWithPersona({
+        workerType: "managed",
+        agentId: "example",
+        workspacePath: "/data/example",
+      }),
+      { example: managedBinding() },
+    );
+    await expect(runtime.resolveAvailability(DEVICE_ID)).resolves.toMatchObject({
+      available: true,
+    });
+    await expect(
+      runtime.provider.provision(PROFILE, "operation", AUTHORITY),
+    ).resolves.toMatchObject({ node: { deviceId: DEVICE_ID } });
+  });
+
+  it.each([
+    ["absent persona", undefined],
+    [
+      "ordinary persona",
+      { workerType: "persona" as const, agentId: "example", workspacePath: "/data/example" },
+    ],
+    [
+      "wrong persona agent",
+      { workerType: "managed" as const, agentId: "intruder", workspacePath: "/data/example" },
+    ],
+    [
+      "wrong workspace",
+      { workerType: "managed" as const, agentId: "example", workspacePath: "/data/other" },
+    ],
+  ] as const)("denies a configured managed device with %s", async (_, persona) => {
+    const runtime = runtimeFor(nodeWithPersona(persona), { example: managedBinding() });
+    await expect(runtime.resolveAvailability(DEVICE_ID)).resolves.toMatchObject({
+      available: false,
+      unavailableReason: "managed-binding-required",
+    });
+    await expect(runtime.provider.provision(PROFILE, "operation", AUTHORITY)).rejects.toThrow(
+      /matching persona binding/,
+    );
+  });
+
+  it("denies ambiguous duplicate managed bindings for the same device", async () => {
+    const runtime = runtimeFor(
+      nodeWithPersona({
+        workerType: "managed",
+        agentId: "example",
+        workspacePath: "/data/example",
+      }),
+      { example: managedBinding(), second: managedBinding() },
+    );
+    await expect(runtime.resolveAvailability(DEVICE_ID)).resolves.toMatchObject({
+      available: false,
+      unavailableReason: "managed-binding-required",
+    });
+    await expect(runtime.provider.provision(PROFILE, "operation", AUTHORITY)).rejects.toThrow(
+      /matching persona binding/,
+    );
+  });
+});
+
 it("refuses an unbound managed worker as an ordinary device and observes explicit binding removal", async () => {
   const node = connectedNode();
   node.workerHost.persona = {
