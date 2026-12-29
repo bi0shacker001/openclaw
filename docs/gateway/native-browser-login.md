@@ -36,8 +36,32 @@ redirect. Set the allowed Control UI origin to the exact HTTPS origin.
 Keep secrets, cookies and callback query strings out of logs.
 
 Restart the gateway after changing the private file. Browse to `/auth/login`.
-Sessions last at most 15 minutes. Visit `/auth/logout` to sign out. Logout
-closes browser sockets. Paired devices have a separate revocation lifecycle.
+Visit `/auth/logout` to sign out. Logout closes browser sockets and discards any
+refresh token. Paired devices have a separate revocation lifecycle.
+
+## Session length
+
+| Key                         | Type             | Default | Effect                                                                              |
+| --------------------------- | ---------------- | ------- | ----------------------------------------------------------------------------------- |
+| `sessionMaxAgeSeconds`      | positive integer | `900`   | Absolute maximum age of a browser session, counted from sign-in.                    |
+| `oidc.requestOfflineAccess` | boolean          | `false` | Adds the standard `offline_access` scope so the provider can issue a refresh token. |
+
+Without these keys a session lasts at most 15 minutes. LDAP sessions last
+`sessionMaxAgeSeconds`. An OIDC session lasts until the ID token expires or
+`sessionMaxAgeSeconds`, whichever is sooner.
+
+With `requestOfflineAccess`, if the provider returns a refresh token, the gateway
+refreshes shortly before expiry, even if a browser temporarily disconnects. A successful
+refresh extends the session, never beyond `sessionMaxAgeSeconds` from sign-in.
+A returned ID token must have the same issuer and subject. A refresh without an
+ID token needs a positive `expires_in`. Any failure closes the session's sockets.
+Refresh tokens are kept in gateway memory only, replaced when the provider rotates
+them, and lost on restart or logout.
+
+Limitations: the provider must allow `offline_access` for the client. Without a
+refresh token or with the setting off, the session ends at ID token expiry.
+Logout does not call the provider's revocation endpoint. Sessions do not survive
+a gateway restart.
 
 ## Phones
 
