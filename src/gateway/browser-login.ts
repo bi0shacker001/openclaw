@@ -36,7 +36,7 @@ function cookie(req: IncomingMessage, name: string) {
     ?.split(";")
     .map((v) => v.trim())
     .filter((v) => v.startsWith(name + "="));
-  return values?.length === 1 ? values[0].slice(name.length + 1) : "";
+  return values?.length === 1 ? (values[0]?.slice(name.length + 1) ?? "") : "";
 }
 
 function setCookie(name: string, value: string, seconds: number) {
@@ -163,7 +163,8 @@ export function createBrowserLogin(input: unknown) {
         const name = form.get("login") ?? "";
         const password = form.get("password");
         const accounts = config.ldap.accounts;
-        if (!Object.hasOwn(accounts, name) || !password || password.includes("\0"))
+        const account = Object.hasOwn(accounts, name) ? accounts[name] : undefined;
+        if (!account || !password || password.includes("\0"))
           throw new Error("Login refused");
         const { Client } = await import("ldapts");
         const client = new Client({
@@ -173,11 +174,11 @@ export function createBrowserLogin(input: unknown) {
           tlsOptions: { rejectUnauthorized: true, minVersion: "TLSv1.2" },
         });
         try {
-          await client.bind(accounts[name].dn, password);
+          await client.bind(account.dn, password);
         } finally {
           await client.unbind();
         }
-        return finish(accounts[name].user);
+        return finish(account.user);
       }
       if (!config.oidc || req.method !== "GET" || !["/auth/oidc", "/auth/callback"].includes(path))
         return end(404);
