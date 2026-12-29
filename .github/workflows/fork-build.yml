@@ -3,6 +3,11 @@ on:
   push:
     branches: ['**']
   workflow_dispatch:
+    inputs:
+      sync_beta:
+        description: Sync the official upstream beta before packaging
+        type: boolean
+        default: false
   schedule:
     - cron: '43 * * * *'
 
@@ -11,7 +16,7 @@ permissions:
 
 jobs:
   sync:
-    if: github.event_name == 'schedule' && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/omw/develop'
+    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.sync_beta)) && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/omw/develop'
     runs-on: ubuntu-latest
     concurrency: fork-sync
     permissions:
@@ -47,13 +52,13 @@ jobs:
       tip: ${{ needs.sync.outputs.tip || github.sha }}
     steps:
       - id: list
+        if: needs.sync.result == 'skipped'
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then exit 0; fi
           if [[ "$BEFORE" == 0000000000000000000000000000000000000000 ]]; then
             BEFORE="$(printf %s "$DEFAULT_BRANCH" | jq -sRr '@uri')"
           fi
