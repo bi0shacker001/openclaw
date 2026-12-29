@@ -30,7 +30,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
-      - id: sync
+      - name: Fetch exact canonical ancestry
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -39,14 +39,25 @@ jobs:
           git config credential.https://github.com.helper '!gh auth git-credential'
           set -euo pipefail
           # Only the exact detached canonical ancestry is needed; state and beta are fetched by the sync.
+          base=47659a77dc60c6a21753c98d0ad9365ca0c3ffdb
           if [[ "$(git rev-parse --is-shallow-repository)" == true ]]; then
-            git fetch --unshallow --no-tags origin "$GITHUB_SHA"
+            for increment in 2048 2048 4096; do
+              git fetch --deepen="$increment" --no-tags --progress origin "$GITHUB_SHA"
+              if git merge-base --is-ancestor "$base" "$GITHUB_SHA"; then break; fi
+            done
           fi
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$base" "$GITHUB_SHA"
+      - name: Reconcile official beta and held commits
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
           beta=$(curl -fsS --retry 3 https://registry.npmjs.org/-/package/openclaw/dist-tags | jq -er .beta)
           [[ "$beta" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
           gh api "repos/openclaw/openclaw/releases/tags/v$beta" --jq '.prerelease and (.draft | not)' | grep -qx true
-          git cat-file blob c3fcc7bd0f7418b734cb0362c234e4ebaf21193d | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git "$beta"
+          git cat-file blob 9a2a3fe2bfa3e7bf258af4b65faf72ef25790586 | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git "$beta"
 
   revisions:
     needs: sync
@@ -143,7 +154,11 @@ jobs:
           gh api "repos/openclaw/openclaw/releases/tags/v$beta" --jq '.prerelease and (.draft | not)' | grep -qx true
           source=$(jq -er .upstream <<< "$state")
           test "$(gh api "repos/openclaw/openclaw/commits/v$beta" --jq .sha)" = "$source"
-          test "$(gh api "repos/$GH_REPO/contents/package.json?ref=$TARGET" --jq .content | base64 -d | jq -er .version)" = "$beta"
+          source_version=$(gh api "repos/$GH_REPO/contents/package.json?ref=$TARGET" --jq .content | base64 -d | jq -er .version)
+          if [[ "$source_version" != "$beta" ]]; then
+            echo "Package built from $source_version; upstream beta $beta is not selected for release."
+            exit 0
+          fi
           info=$(tar -xOzf openclaw.tgz package/dist/build-info.json)
           version=$(jq -er --arg sha "$TARGET" 'select(.commit == $sha) | .version' <<< "$info")
           [[ "$version" == "${beta%%-*}-omw.$GITHUB_RUN_NUMBER" ]]
