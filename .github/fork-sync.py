@@ -68,7 +68,9 @@ def pick(sha, parents):
     return read("rev-parse", "HEAD")
 
 
-def main(base, upstream):
+def main(base, upstream, beta):
+    if not re.fullmatch(r"\d{4}\.\d+\.\d+-beta\.\d+", beta):
+        raise ValueError("Expected an official beta version")
     start = read("rev-parse", "HEAD")
     if git("symbolic-ref", "-q", "HEAD", check=False).returncode != 1 or read("status", "--porcelain"):
         raise RuntimeError("Expected a clean detached runner")
@@ -84,11 +86,14 @@ def main(base, upstream):
         parent = ["-p", old]
         state = json.loads(read("show", "-s", "--format=%B", old))
         git("merge-base", "--is-ancestor", oid(state["tip"]), start)
-    git("fetch", "--no-tags", upstream, "refs/heads/main")
-    tip = read("rev-parse", "FETCH_HEAD")
+    git("fetch", "--no-tags", upstream, "refs/tags/v"+beta)
+    tip = oid(read("rev-parse", "FETCH_HEAD^{commit}"))
+    if json.loads(read("show", tip+":package.json"))["version"] != beta:
+        raise ValueError("Beta tag and source manifest disagree")
+    git("merge-base", base, tip)
+    if state.get("beta") == beta and state["upstream"] != tip:
+        raise ValueError("Beta tag moved")
     frontier = set(map(oid, state["frontier"]))
-    for sha in frontier:
-        git("merge-base", "--is-ancestor", sha, tip)
     new = read("rev-list", "--topo-order", "--reverse", tip, "--not", *sorted(frontier)).splitlines()
     pending = dict(state["pending"])
     results = {}
@@ -114,10 +119,11 @@ def main(base, upstream):
             print(f"::warning::{sha} needs a workflow-authorized push. Retrying next sync.")
         elif reason == "unrepresentable-merge":
             print(f"::warning::{sha} has no isolated merge delta. Retrying next sync.")
-    if not new and not builds and pending == state["pending"]:
+    complete = not read("rev-list", "-1", tip, "--not", *sorted(frontier))
+    if not new and not builds and pending == state["pending"] and state.get("beta") == beta:
         return
     record = dict(frontier=sorted(frontier), pending=pending, tip=read("rev-parse", "HEAD"),
-                  upstream=tip, results=results)
+                  upstream=tip, beta=beta, complete=complete, results=results)
     tree = subprocess.check_output(["git", "mktree"], input=b"").decode().strip()
     checkpoint = subprocess.check_output(
         ["git", "commit-tree", tree, *parent], input=json.dumps(record), text=True
@@ -127,6 +133,8 @@ def main(base, upstream):
         refs.append("HEAD:"+CHANNEL)
     git("push", "--atomic", "origin", *refs)
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        if complete and not builds and state.get("complete") is False:
+            builds.append(record["tip"])
         print("commits="+json.dumps(builds), file=output)
         print("tip="+record["tip"], file=output)
 

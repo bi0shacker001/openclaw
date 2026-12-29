@@ -4,7 +4,7 @@ on:
     branches: ['**']
   workflow_dispatch:
   schedule:
-    - cron: '17 * * * *'
+    - cron: '23 * * * *'
 
 permissions:
   contents: read
@@ -32,7 +32,11 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git config credential.https://github.com.helper '!gh auth git-credential'
-          git cat-file blob 30161128a5ccc25a96526c22bdad2e6632c6d916 | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git
+          set -euo pipefail
+          beta=$(curl -fsS --retry 3 https://registry.npmjs.org/-/package/openclaw/dist-tags | jq -er .beta)
+          [[ "$beta" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
+          gh api "repos/openclaw/openclaw/releases/tags/v$beta" --jq '.prerelease and (.draft | not)' | grep -qx true
+          git cat-file blob 045415d75f1d2c707ed174bf4af4949e05c1a4d7 | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git "$beta"
 
   revisions:
     needs: sync
@@ -81,7 +85,7 @@ jobs:
       - name: Stamp fork version from the upstream package version
         run: |
           base=$(node -p 'require("./package.json").version')
-          npm pkg set version="$base-omw.$GITHUB_RUN_NUMBER"
+          npm pkg set version="${base%%-*}-omw.$GITHUB_RUN_NUMBER"
       - run: pnpm build:package
         env:
           OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: '8192'
@@ -112,9 +116,27 @@ jobs:
         run: |
           set -euo pipefail
           export GH_REPO="$GITHUB_REPOSITORY"
+          checkpoint=$(gh api "repos/$GH_REPO/git/matching-refs/heads/omw/sync-state" --jq '.[] | select(.ref == "refs/heads/omw/sync-state") | .object.sha')
+          if [[ -z "$checkpoint" ]]; then
+            echo "Waiting for first upstream beta sync"
+            exit 0
+          fi
+          state=$(gh api "repos/$GH_REPO/commits/$checkpoint" --jq .commit.message)
+          beta=$(curl -fsS --retry 3 https://registry.npmjs.org/-/package/openclaw/dist-tags | jq -er .beta)
+          [[ "$beta" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
+          if ! jq -e --arg beta "$beta" '.complete == true and .beta == $beta' <<< "$state"; then
+            echo "Waiting for completed beta sync"
+            exit 0
+          fi
+          integrated=$(jq -er .tip <<< "$state")
+          gh api "repos/$GH_REPO/compare/$integrated...$TARGET?per_page=1" --jq .status | grep -Ex 'ahead|identical'
+          gh api "repos/openclaw/openclaw/releases/tags/v$beta" --jq '.prerelease and (.draft | not)' | grep -qx true
+          source=$(jq -er .upstream <<< "$state")
+          test "$(gh api "repos/openclaw/openclaw/commits/v$beta" --jq .sha)" = "$source"
+          test "$(gh api "repos/$GH_REPO/contents/package.json?ref=$TARGET" --jq .content | base64 -d | jq -er .version)" = "$beta"
           info=$(tar -xOzf openclaw.tgz package/dist/build-info.json)
           version=$(jq -er --arg sha "$TARGET" 'select(.commit == $sha) | .version' <<< "$info")
-          [[ "$version" == *-omw."$GITHUB_RUN_NUMBER" ]]
+          [[ "$version" == "${beta%%-*}-omw.$GITHUB_RUN_NUMBER" ]]
           test "$(tar -xOzf openclaw.tgz package/package.json | jq -r .version)" = "$version"
           tag="v$version"
           sha256sum openclaw.tgz > SHA256SUMS
@@ -123,5 +145,5 @@ jobs:
           if gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx false; then exit 0; fi
           gh release create "$tag" --target "$TARGET" --latest \
             --title "OpenClaw $version" \
-            --notes "Built by $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" \
+            --notes "Upstream v$beta ($source). Built by $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" \
             openclaw.tgz SHA256SUMS

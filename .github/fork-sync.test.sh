@@ -18,8 +18,13 @@ change() {
   git commit -qm "$2"
   git rev-parse HEAD
 }
+echo '{"version":"2026.12.24-beta.3"}' > package.json
+git add package.json
 base=$(change shared base)
+git switch -qc baseline
+base=$(change baseline original)
 git clone -q --bare . ../fork
+git switch -q main
 first=$(change first one)
 conflict=$(change shared two)
 dependent=$(change shared three)
@@ -52,8 +57,16 @@ git push -q origin HEAD
 git checkout -q --detach
 sync_run() {
   : > "$GITHUB_OUTPUT"
-  python3 -I - "$base" "$tmp/upstream" < "$tmp/trusted.py"
+  local version
+  version=$(git -C ../upstream tag --points-at HEAD | sed 's/^v//')
+  version=${version:-2026.12.24-beta.$(git -C ../upstream rev-list --count HEAD)}
+  if ! git -C ../upstream rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+    (cd ../upstream && change package.json "{\"version\":\"$version\"}" && git tag "v$version")
+  fi
+  python3 -I - "$base" "$tmp/upstream" "$version" < "$tmp/trusted.py"
 }
+if python3 -I - "$base" "$tmp/upstream" 2026.12.24-nightly.1 < "$tmp/trusted.py" 2>../bad; then exit 1; fi
+grep -q "Expected an official beta" ../bad
 state() { git --git-dir=../fork log -1 --format=%B omw/sync-state; }
 sync_run
 test "$(cat shared)" = fork
@@ -71,6 +84,7 @@ state | python3 -c '
 import json,sys,subprocess
 s=json.load(sys.stdin)
 c,d,m,w,same,empty,merge,first,base=sys.argv[1:]
+assert s["complete"] and s["beta"].startswith("2026.12.24-beta.")
 assert s["pending"]=={c:"conflict",d:"conflict",w:"workflow-permission"}
 r=s["results"]
 assert (r[same],r[empty],r[merge])==("already-applied","empty","merge-parents")
@@ -105,7 +119,7 @@ state | python3 -c 'import json,sys;s=json.load(sys.stdin);assert not s["pending
 resolved=$(git -C ../upstream rev-parse HEAD)
 sync_run
 test "$(cat resolution)" = resolved
-git log -1 --format=%B | grep -F "$resolved"
+git log --format=%B | grep -F "$resolved"
 before=$(state)
 git clone -q -b omw/develop ../fork ../other
 (cd ../other && change race winner && git push -q)
