@@ -79,6 +79,8 @@ Use the existing administrative node update action to request the Gateway's
 exact release. Managed nodes do not independently discover channel updates;
 they accept only the explicit matching release and still honor the host's
 update policy, verified package preparation, idle handoff and launcher
-rollback. The connected node catalog reports its managed agent ID. This mode
+rollback. An accepted update can finish during a disconnected Gateway; the
+node reports its recorded result when it reconnects. A node that cannot
+connect to its parent at all has to be recovered on the host. The connected node catalog reports its managed agent ID. This mode
 uses the existing node-host worker runtime; it is not yet an independent
 subordinate Gateway or a shared-filesystem service.

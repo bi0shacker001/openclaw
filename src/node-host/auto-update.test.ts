@@ -581,6 +581,28 @@ describe("managed node update", () => {
     expect(host.statuses().at(-1)?.phase).toBe("failed");
   });
 
+  it("reports the exact already-installed version without preparing or discovering a release", async () => {
+    const host = start(false, true);
+    expect(host.controller.request("2026.9.17")).toBeTypeOf("string");
+    await host.advance(0, { discover: 0, prepare: 0, restart: 0 });
+    expect(host.statuses().at(-1)).toMatchObject({ phase: "done", targetVersion: "2026.9.17" });
+  });
+
+  it("rejects a downgrade without preparing or discovering a release", async () => {
+    const host = start(false, true);
+    expect(host.controller.request("2026.9.16")).toBeTypeOf("string");
+    await host.advance(0, { discover: 0, prepare: 0, restart: 0 });
+    expect(host.statuses().at(-1)).toMatchObject({ phase: "failed", targetVersion: "2026.9.16" });
+  });
+
+  it("does not activate a prepared artifact that reports a different version", async () => {
+    const host = start(false, true);
+    mocks.published.mockResolvedValue({ tag: "2026.9.20", version: "2026.9.20" });
+    expect(host.controller.request("2026.9.20")).toBeTypeOf("string");
+    await host.advance(0, { discover: 0, prepare: 1, restart: 0 });
+    expect(host.statuses().at(-1)).toMatchObject({ phase: "failed", targetVersion: "2026.9.20" });
+  });
+
   it("accepts the exact release and refuses a different in-flight request", async () => {
     const host = start(false, true);
     mocks.published.mockResolvedValue({ tag: candidate.version, version: candidate.version });
