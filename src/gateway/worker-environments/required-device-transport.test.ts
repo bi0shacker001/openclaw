@@ -119,3 +119,24 @@ it("requires the dedicated worker and the bound owner and workspace", async () =
   await expect(capture({ ...persona, workspacePath: "/other" })).rejects.toThrow(/mismatch/);
   expect(await capture(persona)).toBeTypeOf("function");
 });
+
+it("admits only the exact managed worker type and rejects an ordinary or legacy worker", async () => {
+  const persona = {
+    workerType: "managed" as const,
+    agentId: "example",
+    workspacePath: "/data/example",
+  };
+  const capture = (workerType?: "managed" | "persona") =>
+    captureRequiredDeviceTransportProof({
+      requiredDeviceId: first.nodeId,
+      persona,
+      getCurrentNode: async () => ({
+        ...first,
+        workerHost: { persona: workerType && { ...persona, workerType } },
+      }),
+      isCurrent: () => true,
+    });
+  await expect(capture()).rejects.toThrow(/mismatch/);
+  await expect(capture("persona")).rejects.toThrow(/mismatch/);
+  expect(await capture("managed")).toBeTypeOf("function");
+});

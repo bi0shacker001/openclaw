@@ -132,6 +132,8 @@ export type NodeHostAutoUpdater = {
 
 export function startNodeHostAutoUpdate(params: {
   runtime: NodeUpdateRuntime;
+  /** Managed workers only install the exact version requested by their parent Gateway. */
+  managed?: boolean;
   onRestartAccepted: () => void;
   log: (message: string) => void;
   signal: AbortSignal;
@@ -234,6 +236,29 @@ export function startNodeHostAutoUpdate(params: {
   };
   const isNewer = (version: string) => (compareSemverStrings(version, VERSION) ?? 0) > 0;
   const resolveTargetVersion = async (channel: UpdateChannel, preferred: string | undefined) => {
+    if (params.managed) {
+      if (preferred === VERSION) {
+        return undefined;
+      }
+      if (!preferred || !isNewer(preferred)) {
+        throw new Error("Managed node updates require a newer exact Gateway version.");
+      }
+      if (channel === "stable" && usesForkFeed()) {
+        if (!isForkVersion(preferred)) {
+          throw new Error("The gateway requested a different update source.");
+        }
+        return preferred;
+      }
+      if (
+        !(isStableTag(preferred) || (channel === "beta" && isBetaTag(preferred))) ||
+        (await fetchNpmTagVersion({ ...lookup, tag: preferred })).version !== preferred
+      ) {
+        throw new Error(
+          "The requested Gateway version is not available on this node’s update channel.",
+        );
+      }
+      return preferred;
+    }
     if (channel === "stable" && usesForkFeed() && preferred) {
       if (!isForkVersion(preferred)) {
         throw new Error("The gateway requested a different update source.");
@@ -311,6 +336,9 @@ export function startNodeHostAutoUpdate(params: {
   };
 
   const check = async (request: typeof requested) => {
+    if (params.managed && !request) {
+      return CHECK_INTERVAL_MS;
+    }
     const policy = await readPolicy();
     if (policy.disabledBy) {
       pending = undefined;
@@ -342,7 +370,9 @@ export function startNodeHostAutoUpdate(params: {
     if (!targetVersion) {
       reportRequest("done", {
         targetVersion: VERSION,
-        reason: `Already on the newest usable version (${VERSION}).`,
+        reason: params.managed
+          ? `Already on the requested Gateway version (${VERSION}).`
+          : `Already on the newest usable version (${VERSION}).`,
       });
       return CHECK_INTERVAL_MS;
     }
@@ -359,6 +389,9 @@ export function startNodeHostAutoUpdate(params: {
       signal,
     });
     signal.throwIfAborted();
+    if (params.managed && candidate.version !== targetVersion) {
+      throw new Error("Prepared node runtime does not match the requested Gateway version.");
+    }
     for (const warning of candidate.warnings ?? []) {
       params.log(redactSensitiveText(warning));
     }
@@ -442,10 +475,13 @@ export function startNodeHostAutoUpdate(params: {
       sleeping?.abort();
     },
     request: (targetVersion) => {
-      if (handedOff || signal.aborted) {
+      if (handedOff || signal.aborted || (params.managed && !targetVersion)) {
         return undefined;
       }
       if (requested) {
+        if (params.managed && requested.targetVersion !== targetVersion) {
+          return undefined;
+        }
         sendUnconfirmed();
         return requested.requestId;
       }

@@ -7,11 +7,13 @@ export async function captureRequiredDeviceTransportProof<
     connId: string;
     pairingIdentity: string;
     pairingGeneration: string;
-    workerHost?: { persona?: { workerType: "persona"; agentId: string; workspacePath: string } };
+    workerHost?: {
+      persona?: { workerType: "persona" | "managed"; agentId: string; workspacePath: string };
+    };
   },
 >(params: {
   requiredDeviceId: string;
-  persona?: { agentId: string; workspacePath: string };
+  persona?: { workerType?: "persona" | "managed"; agentId: string; workspacePath: string };
   getCurrentNode: (deviceId: string) => Promise<Proof | undefined>;
   isCurrent: (proof: Proof) => boolean;
 }): Promise<() => void> {
@@ -30,7 +32,7 @@ export async function captureRequiredDeviceTransportProof<
   const actual = proof.workerHost?.persona;
   if (
     params.persona
-      ? actual?.workerType !== "persona" ||
+      ? actual?.workerType !== (params.persona.workerType ?? "persona") ||
         actual.agentId !== params.persona.agentId ||
         actual.workspacePath !== params.persona.workspacePath
       : actual !== undefined

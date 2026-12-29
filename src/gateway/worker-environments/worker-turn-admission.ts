@@ -67,7 +67,7 @@ export type WorkerTurnAdmissionOptions = {
   withRequiredSession?: RequiredSessionPlacementAdmission;
   captureRequiredDeviceTransport?: (
     deviceId: string,
-    persona?: { agentId: string; workspacePath: string },
+    persona?: { workerType?: "persona" | "managed"; agentId: string; workspacePath: string },
   ) => Promise<() => void>;
 };
 
@@ -131,8 +131,9 @@ export function createRequiredWorkerTurnAdmission(options: WorkerTurnAdmissionOp
         throw new Error("Required persona transport proof is unavailable");
       }
       const assertTransport =
-        binding.workerType === "persona"
+        binding.workerType !== undefined
           ? await options.captureRequiredDeviceTransport(binding.deviceId, {
+              ...(binding.workerType === "managed" ? { workerType: binding.workerType } : {}),
               agentId: owner.agentId,
               workspacePath: binding.workspacePath!,
             })

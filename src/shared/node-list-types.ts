@@ -34,7 +34,7 @@ export type NodeListNode = NodeIdentityMetadata & {
   commands?: string[];
   computerUse?: ComputerUseCapabilityDescriptor;
   sessionHost?: boolean;
-  workerHost?: { deviceFolders?: true; requesterProcessStop?: boolean };
+  workerHost?: { deviceFolders?: true; requesterProcessStop?: boolean; managedAgentId?: string };
   workerSlots?: WorkerSlotSummary;
   hostStats?: NodeHostStats;
   workerBundle?: NodeWorkerBundleStatus;

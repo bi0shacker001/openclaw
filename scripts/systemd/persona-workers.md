@@ -66,3 +66,19 @@ declaration is a routing check. Linux permissions, device key protection
 and SELinux enforce isolation on the host.
 
 Stopping either service preserves the account, state and workspace.
+
+## Managed nodes
+
+For a parent-managed persona host, add `OPENCLAW_PERSONA_WORKER_TYPE=managed`
+to its existing service-owned configuration and use `workerType: "managed"`
+in the matching Gateway persona binding. A legacy persona worker or ordinary
+node cannot satisfy that binding, and a missing or disconnected managed node
+does not move the persona to the Gateway.
+
+Use the existing administrative node update action to request the Gateway's
+exact release. Managed nodes do not independently discover channel updates;
+they accept only the explicit matching release and still honor the host's
+update policy, verified package preparation, idle handoff and launcher
+rollback. The connected node catalog reports its managed agent ID. This mode
+uses the existing node-host worker runtime; it is not yet an independent
+subordinate Gateway or a shared-filesystem service.
