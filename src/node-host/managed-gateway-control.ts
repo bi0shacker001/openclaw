@@ -1,3 +1,4 @@
+import { isSameGatewayLockIdentity } from "../infra/gateway-lock-payload.js";
 import {
   startManagedGatewayProcess,
   type ManagedGatewayLaunch,
@@ -11,10 +12,20 @@ export type ManagedGatewayControl = {
   parentConnected(): void;
   parentDisconnected(): Promise<void>;
   request(action: ManagedGatewayAction): Promise<{ state: ManagedGatewayState }>;
+  /**
+   * Runs a short read against the already-started child. Never starts it. The signal aborts and the
+   * result is discarded if the parent connection, the child process or its generation changes.
+   */
+  query<T>(run: (signal: AbortSignal, port: number) => Promise<T>): Promise<T>;
   close(): Promise<void>;
 };
 
-type Entry = { handle?: ManagedGatewayProcess; exitError?: Error };
+type Entry = {
+  handle?: ManagedGatewayProcess;
+  exitError?: Error;
+  stopping?: boolean;
+  queries: Set<AbortController>;
+};
 
 /**
  * Subordinate child lifecycle. The child starts only on an explicit start request made while the
@@ -46,13 +57,23 @@ export function createManagedGatewayControl(params: {
       // A failing reporter must not affect the node.
     }
   };
+  const abortQueries = (entry: Entry | undefined) => {
+    for (const controller of entry?.queries ?? []) {
+      controller.abort(new Error("Managed Gateway query fenced"));
+    }
+  };
   const revoke = () => {
     connected = false;
     generation += 1;
+    abortQueries(current);
   };
 
   const stopCurrent = async () => {
     const entry = current;
+    if (entry) {
+      entry.stopping = true;
+    }
+    abortQueries(entry);
     if (entry?.handle) {
       try {
         await entry.handle.stop();
@@ -72,9 +93,10 @@ export function createManagedGatewayControl(params: {
     if (current) {
       return;
     }
-    const entry: Entry = {};
+    const entry: Entry = { queries: new Set() };
     const onUnexpectedExit = (error: Error) => {
       entry.exitError = error;
+      abortQueries(entry);
       if (current === entry) {
         current = undefined;
         state = "failed";
@@ -136,6 +158,44 @@ export function createManagedGatewayControl(params: {
       const startGeneration = generation;
       await enqueue(() => startCurrent(startGeneration));
       return { state };
+    },
+    async query(run) {
+      const entry = current;
+      const queryGeneration = generation;
+      const isCurrent = () =>
+        !closed &&
+        connected &&
+        queryGeneration === generation &&
+        current === entry &&
+        !entry?.stopping &&
+        state === "started";
+      if (!entry?.handle || !isCurrent()) {
+        throw new Error(
+          "Managed Gateway query rejected: child is not started by the current parent",
+        );
+      }
+      const controller = new AbortController();
+      entry.queries.add(controller);
+      try {
+        const owner = await entry.handle.verifyServing(controller.signal);
+        controller.signal.throwIfAborted();
+        const result = await run(controller.signal, owner.port);
+        if (controller.signal.aborted || !isCurrent()) {
+          throw new Error("Managed Gateway query result discarded: child or parent changed");
+        }
+        const currentOwner = await entry.handle.verifyServing(controller.signal);
+        if (
+          controller.signal.aborted ||
+          !isCurrent() ||
+          !isSameGatewayLockIdentity(owner, currentOwner) ||
+          owner.port !== currentOwner.port
+        ) {
+          throw new Error("Managed Gateway query result discarded: child or parent changed");
+        }
+        return result;
+      } finally {
+        entry.queries.delete(controller);
+      }
     },
     close() {
       closed = true;

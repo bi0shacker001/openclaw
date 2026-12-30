@@ -25,6 +25,7 @@ import { parseForkDevSourcePin } from "../infra/fork-dev.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
 import {
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
+  NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
   NODE_UPDATE_COMMAND,
 } from "../infra/node-commands.js";
 import { logInfo } from "../logger.js";
@@ -66,6 +67,7 @@ import {
 } from "./launcher-client.js";
 import { createManagedGatewayControl } from "./managed-gateway-control.js";
 import { resolveManagedGatewayLaunch } from "./managed-gateway-process.js";
+import { listManagedGatewaySessions } from "./managed-gateway-sessions.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import {
   dialableNodeHostOpenClawIdTarget,
@@ -517,6 +519,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         void requestManagedGatewayControl(payload);
         return;
       }
+      if (payload?.command === NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND) {
+        void requestManagedGatewaySessions(payload);
+        return;
+      }
       if (payload) {
         void activeRuntime.invoke(payload);
       }
@@ -722,6 +728,48 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       await responder.error(
         "UNAVAILABLE",
         "Managed Gateway lifecycle request failed or parent authority changed",
+      );
+    }
+  }
+
+  async function requestManagedGatewaySessions(frame: NodeInvokeRequestPayload): Promise<void> {
+    const responder = createNodeInvokeResponder(client, frame);
+    const params = safeParseJsonRecord(frame.paramsJSON ?? "");
+    if (
+      !managedGateway ||
+      !managedGatewayLaunch ||
+      stopping ||
+      !preparedRuntime.manifest.commands.includes(NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND)
+    ) {
+      await responder.error("UNAVAILABLE", "Managed Gateway session discovery is unavailable");
+      return;
+    }
+    try {
+      const persona = readPersonaWorker();
+      const agentId = params?.agentId;
+      if (
+        !params ||
+        Object.keys(params).length !== 1 ||
+        persona?.workerType !== "managed" ||
+        typeof agentId !== "string" ||
+        agentId !== persona.agentId
+      ) {
+        await responder.error(
+          "INVALID_REQUEST",
+          "Managed Gateway session discovery requires the exact bound persona",
+        );
+        return;
+      }
+      const launch = managedGatewayLaunch;
+      await responder.json(
+        await managedGateway.query((signal, expectedServingPort) =>
+          listManagedGatewaySessions({ launch, agentId, signal, expectedServingPort }),
+        ),
+      );
+    } catch {
+      await responder.error(
+        "UNAVAILABLE",
+        "Managed Gateway session discovery failed or the child is not ready under the current parent",
       );
     }
   }

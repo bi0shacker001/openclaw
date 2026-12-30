@@ -9,6 +9,7 @@ const launch = { profile: "managed" };
 
 type Fake = {
   stop: ReturnType<typeof vi.fn>;
+  verifyServing: ReturnType<typeof vi.fn>;
   exit: (error: Error) => void;
 };
 
@@ -17,8 +18,9 @@ function fakeStarter(gate?: () => Promise<void>) {
   const startProcess = vi.fn(async (p: { onUnexpectedExit: (error: Error) => void }) => {
     await gate?.();
     const stop = vi.fn(async () => {});
-    fakes.push({ stop, exit: p.onUnexpectedExit });
-    return { stop };
+    const verifyServing = vi.fn(async () => ({ pid: 123, createdAt: "fixture-time", port: 19123 }));
+    fakes.push({ stop, verifyServing, exit: p.onUnexpectedExit });
+    return { stop, verifyServing };
   });
   return { startProcess: startProcess as never, spy: startProcess, fakes };
 }
@@ -165,6 +167,84 @@ describe("createManagedGatewayControl (injected start)", () => {
     await expect(control.request("start")).rejects.toThrow(/no connected parent/);
     expect(spy).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("createManagedGatewayControl query", () => {
+  it("does not query a profile owned by another process and rejects an owner change", async () => {
+    const { startProcess, fakes } = fakeStarter();
+    const control = createManagedGatewayControl({ launch, startProcess });
+    control.parentConnected();
+    await control.request("start");
+    const run = vi.fn(async () => "result");
+    fakes[0]!.verifyServing.mockRejectedValueOnce(new Error("profile owned by another process"));
+    await expect(control.query(run)).rejects.toThrow(/another process/);
+    expect(run).not.toHaveBeenCalled();
+    fakes[0]!.verifyServing
+      .mockResolvedValueOnce({ pid: 123, createdAt: "fixture-time", port: 19123 })
+      .mockResolvedValueOnce({ pid: 456, createdAt: "new-owner", port: 19123 });
+    await expect(control.query(run)).rejects.toThrow(/discarded/);
+    expect(run).toHaveBeenCalledOnce();
+  });
+
+  it("never starts the child and rejects before an explicit start", async () => {
+    const { startProcess, spy } = fakeStarter();
+    const control = createManagedGatewayControl({ launch, startProcess });
+    const run = vi.fn(async () => "ok");
+    await expect(control.query(run)).rejects.toThrow(/not started/);
+    control.parentConnected();
+    await expect(control.query(run)).rejects.toThrow(/not started/);
+    expect(run).not.toHaveBeenCalled();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("returns the result while the same started child and parent generation stay current", async () => {
+    const { startProcess } = fakeStarter();
+    const control = createManagedGatewayControl({ launch, startProcess });
+    control.parentConnected();
+    await control.request("start");
+    await expect(control.query(async () => "ok")).resolves.toBe("ok");
+  });
+
+  it.each(["stop", "disconnect", "reconnect", "exit", "replaced", "close"])(
+    "aborts and discards a late result on %s",
+    async (event) => {
+      const { startProcess, fakes } = fakeStarter();
+      const control = createManagedGatewayControl({ launch, startProcess });
+      control.parentConnected();
+      await control.request("start");
+      const gate = deferred();
+      let signal!: AbortSignal;
+      const outcome = control
+        .query(async (s) => {
+          signal = s;
+          await gate.promise;
+          return "late";
+        })
+        .then(
+          (value) => value,
+          (error: Error) => error.message,
+        );
+      await vi.waitFor(() => expect(signal).toBeDefined());
+      if (event === "stop") {
+        await control.request("stop");
+      } else if (event === "disconnect") {
+        await control.parentDisconnected();
+      } else if (event === "reconnect") {
+        await control.parentDisconnected();
+        control.parentConnected();
+      } else if (event === "exit") {
+        fakes[0]!.exit(new Error("boom"));
+      } else if (event === "replaced") {
+        await control.request("stop");
+        await control.request("start");
+      } else {
+        await control.close();
+      }
+      expect(signal.aborted).toBe(true);
+      gate.resolve();
+      expect(await outcome).toMatch(/discarded/);
+    },
+  );
 });
 
 describe("createManagedGatewayControl (real synthetic subprocess)", () => {

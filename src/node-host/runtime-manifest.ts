@@ -8,6 +8,7 @@ import {
   NODE_FS_LIST_DIR_COMMAND,
   NODE_MCP_TOOLS_CALL_COMMAND,
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
+  NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
   NODE_SYSTEM_RUN_COMMANDS,
   NODE_SYSTEM_RUN_PTY_CAPABILITY,
   NODE_TERMINAL_UPLOAD_COMMAND,
@@ -72,7 +73,9 @@ export function buildNodeHostManifest(params: {
     ...new Set([
       ...builtins.flatMap(([, ids]) => ids),
       ...(params.selfUpdate ? [NODE_UPDATE_COMMAND] : []),
-      ...(params.managedGatewayControl ? [NODE_MANAGED_GATEWAY_CONTROL_COMMAND] : []),
+      ...(params.managedGatewayControl
+        ? [NODE_MANAGED_GATEWAY_CONTROL_COMMAND, NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND]
+        : []),
       ...pluginManifest.commands.filter(
         (command) =>
           !params.ephemeral || (command !== "screen.snapshot" && command !== "computer.act"),
