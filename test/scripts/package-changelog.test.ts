@@ -113,6 +113,24 @@ describe("package-changelog", () => {
     );
   });
 
+  it("keeps the complete upstream prerelease when packaging a qualified fork", () => {
+    const beta = "2026.5.28-beta.2";
+    const selected = notes(beta, "- Complete exact upstream beta release notes.");
+    const source = `# Changelog\n${selected}${current}`;
+    expect(extractCurrentPackageChangelog(source, `${beta}.omw.35`)).toBe(
+      `# Changelog\n\n${selected}`,
+    );
+    expect(extractCurrentPackageChangelog(source, "2026.5.28-omw.34")).toContain("Current fix");
+    const { root, write } = makeChangelog("# Changelog\n");
+    write(`CHANGELOG/${beta}.md`, selected);
+    expect(readCurrentPackageChangelog(root, `${beta}.omw.35`)).toContain(
+      "Complete exact upstream beta",
+    );
+    expect(() => extractCurrentPackageChangelog(source, `${beta}.omw.0`)).toThrow(
+      "Unsupported OpenClaw package version",
+    );
+  });
+
   it.each(["2026.5.28-beta.2", "2026.5.28-1"])("prefers exact %s notes", (version) => {
     const selected = notes(version, "- Package notes with enough release detail.");
     const source = `# Changelog\n${selected}${notes("2026.5.28", "- Stable.")}`;
