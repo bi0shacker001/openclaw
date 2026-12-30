@@ -16,6 +16,7 @@ import { NodeWorkerProcessesChangedSchema } from "../../worker/worker-process-ob
 import { GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED } from "../events.js";
 import { pairingBindingForSession } from "../node-registry-pairing.js";
 import { setNodeUpdateStatus } from "../node-registry-private.js";
+import { acceptNodeRoleConversionStatus } from "./nodes.role-conversion.js";
 import { operatorRefusalText } from "../operator-refusal.js";
 import type { NodeEventContext, NodeEventHandleResult } from "../server-node-events-types.js";
 import { resolveDispatchableNodeSession, respondPairingChanged } from "./nodes.shared.js";
@@ -103,6 +104,12 @@ export const nodeEventHandlers: GatewayRequestHandlers = {
             nodeSession.commands.includes(NODE_MCP_TOOLS_CALL_COMMAND),
         );
         respond(true, result, undefined);
+        return;
+      }
+      if (p.event === "node.role.status") {
+        if (!nodeSession || !(await isEventConnectionCurrent())) { respondPairingChanged(respond); return; }
+        const handled = await acceptNodeRoleConversionStatus(context, nodeSession, safeParseJson(payloadJSON ?? ""));
+        respond(true, {handled}, undefined);
         return;
       }
       if (p.event === "node.update.status") {

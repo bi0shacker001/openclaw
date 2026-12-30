@@ -21,6 +21,7 @@ export const NODE_AGENT_CLI_CLAUDE_RUN_COMMAND = "agent.cli.claude.run.v1";
 export const NODE_DEVICE_APPS_COMMAND = "device.apps";
 
 export const NODE_UPDATE_COMMAND = "node.update.v1";
+export const NODE_ROLE_CONVERT_COMMAND = "node.role.convert.v1";
 export const NODE_MANAGED_GATEWAY_CONTROL_COMMAND = "gateway.lifecycle.v1";
 export const NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND = "gateway.sessions.list.v1";
 export const NODE_MANAGED_GATEWAY_ADMIN_COMMAND = "gateway.admin.v1";
@@ -61,6 +62,7 @@ export const NODE_WORKER_PRIVATE_COMMANDS = [
 const PRIVATE_NODE_INVOKE_COMMAND_SET = new Set<string>([
   ...NODE_WORKER_PRIVATE_COMMANDS,
   NODE_UPDATE_COMMAND,
+  NODE_ROLE_CONVERT_COMMAND,
 ]);
 
 export function isPrivateNodeInvokeCommand(command: unknown): boolean {
@@ -86,6 +88,7 @@ const NODE_ADMIN_ONLY_INVOKE_COMMANDS = [
   NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
   NODE_MANAGED_GATEWAY_ADMIN_COMMAND,
   NODE_MANAGED_GATEWAY_TERMINAL_COMMAND,
+  NODE_ROLE_CONVERT_COMMAND,
 ] as const;
 
 const NODE_ADMIN_ONLY_INVOKE_COMMAND_SET = new Set<string>(NODE_ADMIN_ONLY_INVOKE_COMMANDS);

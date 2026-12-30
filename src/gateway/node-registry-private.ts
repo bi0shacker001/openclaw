@@ -10,6 +10,7 @@ import { readForkCompatibilityBridge } from "../infra/fork-release.js";
 import {
   isPrivateNodeInvokeCommand,
   NODE_UPDATE_COMMAND,
+  NODE_ROLE_CONVERT_COMMAND,
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
   NODE_WORKER_PRIVATE_COMMANDS,
   NODE_WORKER_SANDBOX_EXEC_COMMAND,
@@ -987,4 +988,16 @@ export function settleNodeRegistryPairingGenerationChange(params: {
     }
     binding.controller.abort(NODE_INVOKE_PAIRING_CHANGED_ABORT);
   }
+}
+
+export function canRequestNodeRoleConversion(nodeRegistry: object, node: Pick<NodeSession, "nodeId" | "sessionCommandsCeiling">): boolean {
+  return node.sessionCommandsCeiling?.includes(NODE_ROLE_CONVERT_COMMAND) === true &&
+    requireNodeRegistryPrivateState(nodeRegistry).context.isCommandAllowed(node.nodeId, NODE_ROLE_CONVERT_COMMAND);
+}
+
+export function invokeNodeRoleConversion(
+  nodeRegistry: object,
+  params: Pick<NodeInvokeParams, "nodeId" | "expectedConnId" | "expectedPairingGeneration" | "params" | "timeoutMs" | "isDispatchAuthorized">,
+) {
+  return invokeNodeRegistryCore(requireNodeRegistryPrivateState(nodeRegistry), {...params, command: NODE_ROLE_CONVERT_COMMAND}, true);
 }

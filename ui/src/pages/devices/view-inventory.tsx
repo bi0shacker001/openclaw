@@ -1,6 +1,6 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { GATEWAY_CLIENT_IDS } from "../../../../packages/gateway-protocol/src/client-info.js";
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
 import type { PresenceEntry } from "../../api/types.ts";
@@ -31,6 +31,7 @@ import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import { accessPageHref } from "../access/access-location.ts";
 import { CapabilityList } from "./capability-list.tsx";
+import { nodeRoleSelections } from "./node-role-conversion.ts";
 import { deviceDesktopEnvironment, DeviceEntryActions } from "./entry-actions.tsx";
 import { HostPressure, HostStats } from "./host-stats.tsx";
 import {
@@ -344,6 +345,14 @@ function InventoryEntry(props: {
     (props.entry.node?.connected ? props.entry.node.workerHost?.managedAgentId : undefined);
   const livePersona = () =>
     props.entry.node?.connected ? props.entry.node.workerHost?.managedAgentId : undefined;
+  const conversionStatus = () => props.entry.node?.roleConversionStatus;
+  const conversionOptions = createMemo(()=>nodeRoleSelections(
+    props.devices.savedConfig ?? props.devices.configForm, props.entry.id,
+    props.entry.node?.workerHost?.managedAgentId ?? props.entry.node?.managedBindingAgentId
+  ));
+  const [conversionSelection,setConversionSelection]=createSignal(-1);
+  const conversionChoice=()=>conversionOptions().length===1?conversionOptions()[0]:conversionOptions()[conversionSelection()];
+  const isManaged=()=>Boolean(props.entry.node?.workerHost?.managedAgentId || props.entry.node?.managedBindingAgentId);
   const updateStatus = () => props.entry.node?.updateStatus;
   const updating = () => {
     const phase = updateStatus()?.phase;
@@ -460,6 +469,34 @@ function InventoryEntry(props: {
               </Show>
             </DeviceFact>
           )}
+        </Show>
+        <Show when={props.devices.canAdmin&&props.devices.canManagePairing&&props.devices.onNodeRoleConvert&&(props.entry.node?.roleConversionSupported||conversionStatus())}>
+          <DeviceFact label={t("devices.inventory.nodeRole")}>
+            <Show when={conversionStatus()}>{(status)=>(
+              <div role="status">{t(status().phase==="restarting"?"devices.inventory.roleRestarting":status().phase==="done"?"devices.inventory.roleDone":"devices.inventory.roleFailed")}
+                <Show when={status().reason}>{reason=><div>{reason()}</div>}</Show>
+              </div>
+            )}</Show>
+            <Show when={props.entry.node?.connected&&props.entry.node.roleConversionSupported&&conversionStatus()?.phase!=="restarting"}>
+              <Show when={conversionOptions().length>0} fallback={<div>{t("devices.inventory.roleNeedsProfile")}</div>}>
+                <Show when={conversionOptions().length>1}>
+                  <select aria-label={t("devices.inventory.roleSelectPersona")} value={String(conversionSelection())}
+                    onChange={event=>setConversionSelection(Number(event.currentTarget.value))}>
+                    <option value="-1">{t("devices.inventory.roleSelectPersona")}</option>
+                    <For each={conversionOptions()}>{(choice,index)=><option value={String(index())}>{choice.agentId} · {choice.profileId}</option>}</For>
+                  </select>
+                </Show>
+                <Show when={conversionOptions().length===1&&conversionChoice()}>{choice=><div>{choice().agentId} · {choice().profileId}</div>}</Show>
+                <button class="btn btn--sm" type="button" disabled={!conversionChoice()||props.devices.inventorySaving}
+                  onClick={()=>{const choice=conversionChoice();if(choice)props.devices.onNodeRoleConvert?.({nodeId:props.entry.id,...choice,mode:isManaged()?"ordinary":"managed"});}}>
+                  {t(isManaged()?"devices.inventory.makeOrdinary":"devices.inventory.makeManaged")}
+                </button>
+              </Show>
+              <Show when={isManaged()&&!props.entry.node?.commands?.includes("gateway.lifecycle.v1")}>
+                <div>{t("devices.inventory.roleChildProfileMissing")}</div>
+              </Show>
+            </Show>
+          </DeviceFact>
         </Show>
         <Show when={props.entry.node?.updateSupported || updateStatus()}>
           <DeviceFact label={t("devices.inventory.nodeUpdate")}>

@@ -56,6 +56,7 @@ export type DevicesProps = Omit<
   onNodeReject: (requestId: string) => void;
   onInventoryRemove: (entry: InventoryRemovalRequest) => void;
   onNodeUpdate: (nodeId: string) => void;
+  onNodeRoleConvert?: (request: import("./node-role-conversion.ts").NodeRoleRequest) => void;
   /** Resolves the verified child payload, or undefined for any refused/stale/failed call. */
   onManagedGatewayInvoke?: (request: ManagedGatewayInvokeRequest) => Promise<unknown | undefined>;
   /** Opens the exact managed persona terminal in the existing terminal route; false when refused or stale. */
