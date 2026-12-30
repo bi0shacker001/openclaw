@@ -27,6 +27,10 @@ import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolut
 import { sameWorkerProtocolFeatures } from "../worker/worker-build-identity.js";
 import { NODE_WORKSPACE_GIT_INSPECTION_COMMAND } from "../worker/workspace-git-policy.js";
 import { openOwnedGatewayNodeDuplex } from "./node-duplex-invoke.js";
+import {
+  createManagedNodeVersionAligner,
+  type ManagedNodeVersionRequest,
+} from "./node-managed-update.js";
 import { prepareNodeInvokeRequest, serializeNodeEvent } from "./node-invoke-request.js";
 import type { NodeInvokeParams, NodeInvokeResult } from "./node-invoke.types.js";
 import type { NodePairingLeaseResolution } from "./node-registry-pairing.js";
@@ -61,7 +65,11 @@ export type {
   NodeWorkerSupervisorNodeProof,
 } from "./node-runner-inventory-runtime.js";
 
-type PairingBoundNodeSession = NodeRunnerRegistrySession & { pairingIdentity: string };
+type PairingBoundNodeSession = NodeRunnerRegistrySession & {
+  pairingIdentity: string;
+  version?: string;
+  sessionCommandsCeiling?: string[];
+};
 type NodeWorkerPrivateCommand = (typeof NODE_WORKER_PRIVATE_COMMANDS)[number];
 type NodeWorkerPrivateInvoke = {
   node: NodeWorkerSupervisorNodeProof;
@@ -95,6 +103,8 @@ export type NodeWorkerSupervisorTransport = {
     observation: NodeWorkerBundleStatusObservation | undefined,
   ): boolean;
   bindEnvironmentOwnership?(isEnvironmentOwnedNode: (nodeId: string) => boolean): void;
+  /** Brings only the exact enrolled managed node to the Gateway version through native `node.update`. */
+  alignManagedNodeVersion?(request: ManagedNodeVersionRequest): Promise<void>;
   isCurrent(
     node: NodeWorkerSupervisorNodeProof,
     requireLaunchEligibility?: boolean,
@@ -134,6 +144,7 @@ type NodeRegistryPrivateState = {
   runnerInventoryByConn: Map<string, NodeRunnerInventoryRecord>;
   bundleStatusByConn: Map<string, NodeWorkerBundleStatusObservation>;
   updateStatusByNode: Map<string, NodeUpdateStatus>;
+  updateObservers: Map<string, Set<() => void>>;
   isEnvironmentOwnedNode?: (nodeId: string) => boolean;
   runnerState: NodeRunnerStatePublisher;
   generationBoundInvokes: WeakMap<
@@ -432,6 +443,7 @@ export function registerNodeRegistryPrivateRuntime(
     runnerInventoryByConn,
     bundleStatusByConn: new Map(),
     updateStatusByNode: new Map(),
+    updateObservers: new Map(),
     runnerState,
     generationBoundInvokes: new WeakMap(),
     workerSupervisorTransport: {
@@ -483,6 +495,45 @@ export function registerNodeRegistryPrivateRuntime(
       bindEnvironmentOwnership: (isEnvironmentOwnedNode) => {
         state.isEnvironmentOwnedNode = isEnvironmentOwnedNode;
       },
+      alignManagedNodeVersion: createManagedNodeVersionAligner({
+        getProof: async (nodeId) => {
+          const node = await context.getCurrentConnected(nodeId);
+          return node ? resolveNodeWorkerSupervisorProof(node, runnerInventoryByConn) : undefined;
+        },
+        readVersion: (nodeId, connId) => {
+          const node = context.getNode(nodeId);
+          return node?.connId === connId && node.client.invalidated !== true
+            ? node.version
+            : undefined;
+        },
+        canRequestUpdate: (nodeId) => {
+          const node = context.getNode(nodeId);
+          return Boolean(node && canRequestNodeUpdate(nodeRegistry, node));
+        },
+        requestUpdate: ({ nodeId, connId, pairingGeneration, targetVersion, isDispatchAuthorized }) =>
+          invokeNodeUpdate(nodeRegistry, {
+            nodeId,
+            expectedConnId: connId,
+            expectedPairingGeneration: pairingGeneration,
+            isDispatchAuthorized,
+            params: { targetVersion },
+            timeoutMs: 30_000,
+          }),
+        readStatus: (nodeId) => state.updateStatusByNode.get(nodeId),
+        subscribe: (nodeId, notify) => {
+          const observers = state.updateObservers.get(nodeId) ?? new Set();
+          observers.add(notify);
+          state.updateObservers.set(nodeId, observers);
+          const unsubscribeRunner = runnerState.subscribe(nodeId, notify);
+          return () => {
+            observers.delete(notify);
+            if (observers.size === 0 && state.updateObservers.get(nodeId) === observers) {
+              state.updateObservers.delete(nodeId);
+            }
+            unsubscribeRunner();
+          };
+        },
+      }),
       acceptBundleStatus: (node, observation) => {
         if (
           !isNodeWorkerSupervisorProofCurrent(
@@ -705,7 +756,15 @@ export function canRequestNodeUpdate(
 /** The caller owns authority and support checks; every other route refuses this command. */
 export function invokeNodeUpdate(
   nodeRegistry: object,
-  params: Pick<NodeInvokeParams, "nodeId" | "expectedConnId" | "params" | "timeoutMs">,
+  params: Pick<
+    NodeInvokeParams,
+    | "nodeId"
+    | "expectedConnId"
+    | "expectedPairingGeneration"
+    | "params"
+    | "timeoutMs"
+    | "isDispatchAuthorized"
+  >,
 ) {
   return invokeNodeRegistryCore(
     requireNodeRegistryPrivateState(nodeRegistry),
@@ -736,6 +795,9 @@ export function setNodeUpdateStatus(
     state.updateStatusByNode.delete(nodeId);
   }
   state.catalogRevision++;
+  for (const notify of [...(state.updateObservers.get(nodeId) ?? [])]) {
+    notify();
+  }
 }
 
 /**

@@ -3,6 +3,7 @@ import { resolveConfiguredGitHubToolIdentity } from "../agents/github-tool-ident
 import type { SessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import { installSessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { RequiredWorkerProfileError } from "../config/required-worker-profile-error.js";
 import { hasRequiredWorkerPolicy } from "../config/required-worker-profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -17,6 +18,7 @@ import { sessionChanges } from "../sessions/session-row-changes.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
+import { VERSION } from "../version.js";
 import { createGitHubPublicationRuntime } from "./github-publication-runtime.js";
 import type { NodeWorkerSupervisorTransport } from "./node-registry-private.js";
 import { measureGatewayCloseStep, measureGatewayRestartTrace } from "./restart-trace.js";
@@ -324,6 +326,15 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
     return await createRequiredWorkerSessionPreparation({
       getConfig: getRuntimeConfig,
       targetError: (profileId) => params.environments.sandboxExecTargetError(profileId),
+      alignManagedNode: async (request) => {
+        const align = nodeWorkerSupervisorTransport?.alignManagedNodeVersion;
+        if (!nodeWorkerSupervisorTransport || !align) {
+          throw new RequiredWorkerProfileError(
+            "Managed node update transport is unavailable; no fallback.",
+          );
+        }
+        await align.call(nodeWorkerSupervisorTransport, { ...request, targetVersion: VERSION });
+      },
       dispatch: {
         ensurePlacement: (request) =>
           dispatchService.ensurePlacement({

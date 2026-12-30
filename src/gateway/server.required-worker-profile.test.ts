@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   type SessionPlacementAdmissionProvider,
@@ -1056,6 +1056,110 @@ test("required persona prepares a fresh scheduled row, validates its newly commi
   fresh = false;
   await expect(prepare(identity, task)).resolves.toBeUndefined();
   expect(task).toHaveBeenCalledTimes(2);
+});
+
+describe("managed node version alignment before placement", () => {
+  const deviceId = "a".repeat(64);
+  const profileId = "primary";
+  const workspacePath = "/srv/agents/primary/workspace";
+
+  async function setup(workerType: "managed" | undefined, name: string) {
+    const { storePath } = await createSessionStoreDir();
+    const config = await getGatewayConfigModule();
+    await config.writeConfigFile({
+      cloudWorkers: {
+        requiredAgentDevices: {
+          main: { ...(workerType ? { workerType } : {}), profileId, deviceId, workspacePath },
+        },
+        profiles: {
+          [profileId]: {
+            provider: "device",
+            install: "bundle",
+            settings: { device: deviceId, inference: "gateway" },
+          },
+        },
+      },
+    });
+    const identity = mainSessionIdentity(name);
+    await upsertSessionEntryCore(
+      { ...identity, storePath },
+      {
+        sessionId: identity.sessionId,
+        updatedAt: Date.now(),
+        deviceFolder: { deviceId, path: workspacePath },
+      },
+    );
+    const events: string[] = [];
+    const ensurePlacement = vi.fn<
+      Parameters<typeof createRequiredPreparation>[0]["dispatch"]["ensurePlacement"]
+    >(async () => {
+      events.push("placement");
+      return { assertCurrent() {}, release() {} };
+    });
+    const alignManagedNode = vi.fn<
+      NonNullable<Parameters<typeof createRequiredPreparation>[0]["alignManagedNode"]>
+    >(async () => {
+      events.push("align");
+    });
+    const prepare = createRequiredPreparation({
+      getConfig: config.getRuntimeConfig,
+      dispatch: { ensurePlacement },
+      alignManagedNode,
+    });
+    return { identity, events, ensurePlacement, alignManagedNode, prepare };
+  }
+
+  test("waits for the verified alignment before placement and the turn", async () => {
+    const { identity, events, ensurePlacement, alignManagedNode, prepare } = await setup(
+      "managed",
+      "managed-align-order",
+    );
+    let finish!: () => void;
+    alignManagedNode.mockImplementationOnce(async () => {
+      events.push("align-start");
+      await new Promise<void>((resolve) => (finish = resolve));
+      events.push("align");
+    });
+    const task = vi.fn(async () => {
+      events.push("turn");
+    });
+    const running = prepare(identity, task);
+    await vi.waitFor(() => expect(alignManagedNode).toHaveBeenCalledOnce());
+    expect(ensurePlacement).not.toHaveBeenCalled();
+    finish();
+    await running;
+    expect(events).toEqual(["align-start", "align", "placement", "turn"]);
+    expect(alignManagedNode).toHaveBeenCalledWith({
+      nodeId: deviceId,
+      persona: { agentId: "main", workspacePath },
+      signal: expect.any(AbortSignal),
+      assertCurrent: expect.any(Function),
+    });
+  });
+
+  test("a failed alignment prevents placement and the turn", async () => {
+    const { identity, ensurePlacement, alignManagedNode, prepare } = await setup(
+      "managed",
+      "managed-align-failure",
+    );
+    alignManagedNode.mockRejectedValueOnce(new Error("update failed: disk full"));
+    const task = vi.fn();
+    await expect(prepare(identity, task)).rejects.toThrow("update failed: disk full");
+    expect(ensurePlacement).not.toHaveBeenCalled();
+    expect(task).not.toHaveBeenCalled();
+  });
+
+  test("an ordinary persona never invokes the managed alignment", async () => {
+    const { identity, events, alignManagedNode, prepare } = await setup(
+      undefined,
+      "persona-no-align",
+    );
+    await prepare(identity, async () => {
+      events.push("turn");
+    });
+    expect(alignManagedNode).not.toHaveBeenCalled();
+    expect(events).toEqual(["placement", "turn"]);
+  });
 });
 
 test("managed retry preparation retains the canonical owner only during the interactive placement", async () => {
