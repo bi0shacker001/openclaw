@@ -146,3 +146,53 @@ it("finds the original compatibility bridge after many newer releases", async ()
     "https://api.github.com/repos/bi0shacker001/openclaw/releases?per_page=100&page=2",
   ]);
 });
+
+it("selects the newer marked carrier only for explicit old-node bridge lookup, not ordinary channels", async () => {
+  const carrier = "2026.12.24-omw.40";
+  const normalBeta = "2026.12.24-beta.3.omw.41";
+  const stable = "2026.12.24-omw.34";
+  const record = (tag: string, prerelease: boolean, body: string) => ({
+    tag_name: "v" + tag,
+    draft: false,
+    prerelease,
+    body,
+    assets: [
+      {
+        name: "openclaw.tgz",
+        browser_download_url:
+          "https://github.com/bi0shacker001/openclaw/releases/download/v" + tag + "/openclaw.tgz",
+        digest: "sha256:" + "a".repeat(64),
+      },
+    ],
+  });
+  const old = record(stable, false, "OMW updater compatibility bridge");
+  const newCarrier = record(
+    carrier,
+    false,
+    "OMW node supervisor compatibility carrier. OMW updater compatibility bridge.",
+  );
+  const beta = record(normalBeta, true, "");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      Response.json(
+        url.endsWith("/latest")
+          ? old
+          : url.endsWith("tags/v" + carrier)
+            ? newCarrier
+            : [old, beta, newCarrier],
+      ),
+    ),
+  );
+  await expect(readForkCompatibilityBridge()).resolves.toBe(carrier);
+  await expect(forkRelease()).resolves.toMatchObject({ version: stable });
+  await expect(forkRelease(undefined, undefined, "beta")).resolves.toMatchObject({
+    version: normalBeta,
+  });
+  await expect(forkRelease(carrier)).resolves.toMatchObject({ version: carrier });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => Response.json(newCarrier)),
+  );
+  await expect(forkRelease()).rejects.toThrow("Invalid fork release");
+});

@@ -780,7 +780,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
           if (message.type === "openclaw.node.role") {
             let claimed;
             try {
-              if (!ready || candidate || pending || pendingRole || stoppingSignal)
+              if (!ready || pending || pendingRole || stoppingSignal)
                 throw new Error("Node is not ready for role conversion");
               if (
                 typeof message.requestId !== "string" ||

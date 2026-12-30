@@ -126,13 +126,12 @@ const enDevices = {
       roleRestarting: "Restarting to change mode",
       roleDone: "Node mode changed",
       roleFailed: "Node mode change needs attention",
-      roleNeedsProfile:
-        "Configure a worker profile for this device and an available persona first.",
+      roleNeedsProfile: "No available configured persona for this device.",
       roleSelectPersona: "Select persona and worker profile",
       makeOrdinary: "Convert to ordinary node",
       makeManaged: "Convert to managed node",
       roleChildProfileMissing:
-        "Managed worker connected. A subordinate Gateway profile is not configured.",
+        "Subordinate Gateway controls are not available yet. Check device command approval or the child profile.",
       nodeUpdate: "Node update",
       updateAvailable: "Update available",
       updatePreparing: "Preparing update",
