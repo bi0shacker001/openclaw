@@ -24,6 +24,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { parseForkDevSourcePin } from "../infra/fork-dev.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
 import {
+  NODE_MANAGED_GATEWAY_ADMIN_COMMAND,
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
   NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
   NODE_UPDATE_COMMAND,
@@ -65,9 +66,17 @@ import {
   setNodeHostLauncherRestartArguments,
   watchNodeHostParentStdin,
 } from "./launcher-client.js";
+import {
+  ManagedGatewayAdminError,
+  parseManagedGatewayAdminRequest,
+  runManagedGatewayAdmin,
+} from "./managed-gateway-admin.js";
 import { createManagedGatewayControl } from "./managed-gateway-control.js";
 import { resolveManagedGatewayLaunch } from "./managed-gateway-process.js";
-import { listManagedGatewaySessions } from "./managed-gateway-sessions.js";
+import {
+  callManagedGatewayLocalRpc,
+  listManagedGatewaySessions,
+} from "./managed-gateway-sessions.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import {
   dialableNodeHostOpenClawIdTarget,
@@ -519,6 +528,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         void requestManagedGatewayControl(payload);
         return;
       }
+      if (payload?.command === NODE_MANAGED_GATEWAY_ADMIN_COMMAND) {
+        void requestManagedGatewayAdmin(payload);
+        return;
+      }
       if (payload?.command === NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND) {
         void requestManagedGatewaySessions(payload);
         return;
@@ -770,6 +783,59 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       await responder.error(
         "UNAVAILABLE",
         "Managed Gateway session discovery failed or the child is not ready under the current parent",
+      );
+    }
+  }
+
+  async function requestManagedGatewayAdmin(frame: NodeInvokeRequestPayload): Promise<void> {
+    const responder = createNodeInvokeResponder(client, frame);
+    const body = safeParseJsonRecord(frame.paramsJSON ?? "");
+    if (
+      !managedGateway ||
+      !managedGatewayLaunch ||
+      stopping ||
+      !preparedRuntime.manifest.commands.includes(NODE_MANAGED_GATEWAY_ADMIN_COMMAND)
+    ) {
+      await responder.error("UNAVAILABLE", "Managed Gateway administration is unavailable");
+      return;
+    }
+    try {
+      const persona = readPersonaWorker();
+      const request = parseManagedGatewayAdminRequest(body);
+      if (persona?.workerType !== "managed" || persona.agentId !== request.agentId) {
+        await responder.error(
+          "INVALID_REQUEST",
+          "Managed Gateway administration requires the exact bound persona",
+        );
+        return;
+      }
+      const launch = managedGatewayLaunch;
+      const result = await managedGateway.query((signal, expectedServingPort) =>
+        runManagedGatewayAdmin(
+          body,
+          (method, rpcParams) =>
+            callManagedGatewayLocalRpc({
+              launch,
+              method,
+              rpcParams,
+              signal,
+              expectedServingPort,
+              useStdin: true,
+              admin: true,
+              ...(method === "plugins.install" ? { timeoutMs: 120_000 } : {}),
+            }),
+          { signal },
+        ),
+      );
+      await responder.json(result);
+    } catch (error) {
+      await responder.error(
+        error instanceof ManagedGatewayAdminError && error.code === "invalid-request"
+          ? "INVALID_REQUEST"
+          : "UNAVAILABLE",
+        error instanceof ManagedGatewayAdminError
+          ? error.message
+          : "Managed Gateway administration failed or outcome is unconfirmed; re-read child state before retrying",
       );
     }
   }

@@ -147,13 +147,19 @@ down Gateway runtime. The existing `node.invoke` command
 and returns compact discovery metadata from the currently commanded child
 profile. It uses the child's native local Gateway authentication, does not
 copy session history, and refuses a child that is stopped or has lost its
-current parent binding.
+current parent binding. A central administrator can use `gateway.admin.v1`
+with the exact bound `{ "agentId": "<agent>", "operation": "<native action>",
+"params": {} }` for native plugin list, enable, update, and secret-store
+metadata list, set, delete operations. Secret values travel through native
+child CLI stdin, not argv or the returned result. Plugin update uses only the
+child's own tracked native update action. The child must already be running;
+this operation does not start it.
 
 A managed persona may also have a separate shared directory provisioned with
 the ordinary service account/group or ACL and labelled for the existing
 service policy. Set `OPENCLAW_MANAGED_GATEWAY_SHARED_ROOT=<absolute directory>`
 in the managed worker's existing service-owned environment to advertise that
-root. It must be an existing directory accessible to that user, not the
+root in the existing lifecycle status reply. It must be an existing directory accessible to that user, not the
 private workspace, home/profile state, or an ancestor/descendant of them.
 Each managed node must see the same underlying storage when sharing is
 intended. This does not provision storage across machines or change the

@@ -46,9 +46,15 @@ describe("managed gateway admin request validation", () => {
     ["list extra param", request("plugins.list", { projection: "names" })],
     ["setEnabled extra", request("plugins.setEnabled", { pluginId: "a", enabled: true, force: 1 })],
     ["setEnabled bad type", request("plugins.setEnabled", { pluginId: "a", enabled: "yes" })],
-    ["set valueSource", request("secrets.store.set", { name: "A_B", value: "v", valueSource: "argv" })],
+    [
+      "set valueSource",
+      request("secrets.store.set", { name: "A_B", value: "v", valueSource: "argv" }),
+    ],
     ["set env kind", request("secrets.store.set", { name: "A_B", value: "v", kind: "env" })],
-    ["set inherit kind", request("secrets.store.set", { name: "A_B", value: "v", inheritExistingKind: true })],
+    [
+      "set inherit kind",
+      request("secrets.store.set", { name: "A_B", value: "v", inheritExistingKind: true }),
+    ],
     ["set no value", request("secrets.store.set", { name: "A_B" })],
     ["delete extra", request("secrets.store.delete", { name: "A_B", value: "v" })],
     ["params array", request("secrets.store.delete", [])],
@@ -56,7 +62,7 @@ describe("managed gateway admin request validation", () => {
     const run = runner({});
     const error = await rejection(runManagedGatewayAdmin(input, run));
     expect(error.code).toBe("invalid-request");
-    expect(error.message).not.toContain("v\"");
+    expect(error.message).not.toContain('v"');
     expect(run).not.toHaveBeenCalled();
   });
 
@@ -73,6 +79,57 @@ describe("managed gateway admin request validation", () => {
 });
 
 describe("managed gateway admin plugins", () => {
+  it("uses only the child's exact tracked native update action, not a parent spec", async () => {
+    const update = {
+      mode: "update",
+      source: "npm",
+      spec: "fixture@latest",
+      expectedPluginId: "fixture",
+      enable: false,
+    };
+    const plugin = {
+      id: "fixture",
+      name: "Fixture",
+      installed: true,
+      enabled: false,
+      state: "disabled",
+      update,
+    };
+    const run = runner({});
+    run
+      .mockResolvedValueOnce({ mutationAllowed: true, diagnostics: [], plugins: [plugin] })
+      .mockResolvedValueOnce({ ok: true, plugin, restartRequired: true });
+    const result = await runManagedGatewayAdmin(
+      request("plugins.update", { pluginId: "fixture" }),
+      run,
+    );
+    expect(run.mock.calls).toEqual([
+      ["plugins.list", { runtimeVersion: true, updateActions: true }, undefined],
+      ["plugins.install", update, undefined],
+    ]);
+    expect(result).toEqual({
+      agentId: "dev",
+      operation: "plugins.update",
+      ok: true,
+      pluginId: "fixture",
+      enabled: false,
+      restartRequired: true,
+    });
+    const forbidden = runner({});
+    await expect(
+      runManagedGatewayAdmin(
+        request("plugins.update", { pluginId: "fixture", spec: "elsewhere" }),
+        forbidden,
+      ),
+    ).rejects.toThrow(/invalid/);
+    expect(forbidden).not.toHaveBeenCalled();
+    const unavailable = runner({ mutationAllowed: true, diagnostics: [], plugins: [] });
+    await expect(
+      runManagedGatewayAdmin(request("plugins.update", { pluginId: "fixture" }), unavailable),
+    ).rejects.toThrow(/before mutation; no state was changed/);
+    expect(unavailable).toHaveBeenCalledOnce();
+  });
+
   it("forces runtime metadata and projects only the allowed fields", async () => {
     const run = runner({
       generation: 4,
@@ -102,7 +159,11 @@ describe("managed gateway admin plugins", () => {
     });
     const result = await runManagedGatewayAdmin(request("plugins.list"), run);
     expect(run).toHaveBeenCalledTimes(1);
-    expect(run).toHaveBeenCalledWith("plugins.list", { runtimeVersion: true }, undefined);
+    expect(run).toHaveBeenCalledWith(
+      "plugins.list",
+      { runtimeVersion: true, updateActions: true },
+      undefined,
+    );
     expect(result).toEqual({
       agentId: "dev",
       operation: "plugins.list",
@@ -115,6 +176,7 @@ describe("managed gateway admin plugins", () => {
           enabled: true,
           state: "enabled",
           version: "1.2.3",
+          canUpdate: false,
           runtime: { state: "active", version: "1.2.4" },
         },
         {
@@ -123,6 +185,7 @@ describe("managed gateway admin plugins", () => {
           installed: true,
           enabled: false,
           state: "disabled",
+          canUpdate: false,
           runtime: { state: "disabled" },
         },
       ],
@@ -149,7 +212,14 @@ describe("managed gateway admin plugins", () => {
       const run = runner({
         ok: true,
         restartRequired,
-        plugin: { id: "alpha", name: "Alpha", installed: true, enabled: false, state: "disabled", error: SECRET },
+        plugin: {
+          id: "alpha",
+          name: "Alpha",
+          installed: true,
+          enabled: false,
+          state: "disabled",
+          error: SECRET,
+        },
         warnings: [NATIVE_ERROR],
       });
       const result = await runManagedGatewayAdmin(
@@ -173,7 +243,13 @@ describe("managed gateway admin plugins", () => {
   });
 
   it("refuses malformed or non-ok setEnabled receipts", async () => {
-    for (const reply of [{ ok: true }, { ok: false, restartRequired: false }, { ok: true, restartRequired: false, plugin: { id: "wrong", enabled: true } }, "ok", null]) {
+    for (const reply of [
+      { ok: true },
+      { ok: false, restartRequired: false },
+      { ok: true, restartRequired: false, plugin: { id: "wrong", enabled: true } },
+      "ok",
+      null,
+    ]) {
       const error = await rejection(
         runManagedGatewayAdmin(
           request("plugins.setEnabled", { pluginId: "alpha", enabled: true }),
@@ -294,7 +370,14 @@ describe("managed gateway admin secret store", () => {
   });
 
   it("refuses malformed mutation receipts", async () => {
-    for (const reply of [null, { ok: false, reloaded: true }, { ok: true }, { ok: true, reloaded: "y" }, { ok: true, reloaded: true, kind: "env" }, { ok: true, reloaded: true, extra: SECRET }]) {
+    for (const reply of [
+      null,
+      { ok: false, reloaded: true },
+      { ok: true },
+      { ok: true, reloaded: "y" },
+      { ok: true, reloaded: true, kind: "env" },
+      { ok: true, reloaded: true, extra: SECRET },
+    ]) {
       const error = await rejection(
         runManagedGatewayAdmin(
           request("secrets.store.set", { name: "API_KEY", value: SECRET }),
