@@ -230,8 +230,7 @@ const enDevices = {
       enableName: "Enable {name}",
       disableName: "Disable {name}",
       readOnly: "The subordinate Gateway does not allow plugin changes right now.",
-      restartRequired:
-        "Restart required. Stop and start the subordinate Gateway manually to apply it.",
+      restartRequired: "Restart required. Use Stop and Start here to apply it.",
       secrets: "Secrets (metadata only)",
       noSecrets: "No secrets stored.",
       secretMeta: "{kind} · updated {time}",
