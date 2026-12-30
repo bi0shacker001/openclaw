@@ -6,6 +6,7 @@ import {
   NODE_ROLE_CONVERT_COMMAND,
   NODE_LAUNCHER_REFRESH_COMMAND,
 } from "../../infra/node-commands.js";
+import { readNodeUpdateStatus } from "../node-registry-private.js";
 import { NodeEventHarness } from "./nodes.event.test-support.js";
 import { invokeNodeRequest } from "./nodes.invoke.test-support.js";
 import { nodePairingHandlers } from "./nodes.pairing.js";
@@ -136,4 +137,57 @@ it("the same Devices update drives actual legacy carrier, same-pairing launcher 
     ok: true,
     payloadJSON: JSON.stringify({ requestId: "modern" }),
   });
+});
+
+it("does not claim a modern update completed when the original launcher cannot refresh", async () => {
+  const h = new NodeEventHarness();
+  const carrier = "2026.12.24-omw.34";
+  const old = h.register("old", "node-1", "node-host", "linux", {
+    version: "2026.12.21-omw.7",
+    commands: [NODE_UPDATE_COMMAND],
+  });
+  const send = vi.spyOn(old.socket, "send");
+  const pending = invokeNodeRequest(
+    nodePairingHandlers["node.update"]!,
+    h.context,
+    null,
+    "node.update",
+    { nodeId: "node-1" },
+  );
+  await vi.waitFor(() => expect(send).toHaveBeenCalled());
+  const request = expectDefined(
+    send.mock.calls
+      .map(([raw]) => JSON.parse(String(raw)))
+      .find((frame) => frame.event === "node.invoke.request"),
+    "bridge invoke",
+  ).payload;
+  h.nodeRegistry.handleInvokeResult({
+    id: request.id,
+    nodeId: "node-1",
+    connId: "old",
+    ok: true,
+    payloadJSON: JSON.stringify({ requestId: "bridge-only" }),
+  });
+  await pending;
+  await h.send(
+    old,
+    { requestId: "bridge-only", phase: "restarting", targetVersion: carrier },
+    "node.update.status",
+  );
+  const unsupported = h.register("unsupported", "node-1", "node-host", "linux", {
+    version: carrier,
+    commands: [NODE_UPDATE_COMMAND],
+  });
+  const modernSend = vi.spyOn(unsupported.socket, "send");
+  await vi.waitFor(
+    () =>
+      expect(readNodeUpdateStatus(h.nodeRegistry, "node-1")).toMatchObject({
+        phase: "failed",
+        reason: expect.stringContaining("The modern update did not run."),
+      }),
+    { timeout: 4000 },
+  );
+  expect(modernSend.mock.calls.some(([raw]) => String(raw).includes(NODE_UPDATE_COMMAND))).toBe(
+    false,
+  );
 });

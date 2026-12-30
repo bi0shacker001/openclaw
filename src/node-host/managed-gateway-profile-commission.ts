@@ -61,6 +61,21 @@ export async function commissionManagedGatewayProfile(params: {
   ) {
     throw new Error("Managed Gateway profile must differ from the node's own state");
   }
+  // The account's home may legitimately be on a symlinked storage volume.
+  // Compare the actual state locations, not the spelling of the home path.
+  const realIfExists = async (value: string) => {
+    try {
+      return await fs.realpath(value);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+  };
+  const parentReal = await realIfExists(resolveStateDir(env));
+  const existingProfileReal = await realIfExists(stateDir);
+  if (parentReal && existingProfileReal === parentReal) {
+    throw new Error("Managed Gateway profile must differ from the node's own state");
+  }
   const childEnv = buildManagedGatewayEnv(env, { profile });
   const io = createConfigIO({
     env: childEnv,
@@ -87,8 +102,8 @@ export async function commissionManagedGatewayProfile(params: {
   // Native profile setup owns the directory. Never replace a different, existing
   // config in a concurrent creation; the native writer checks the base snapshot.
   await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
-  if ((await fs.realpath(stateDir)) !== stateDir) {
-    throw new Error("Managed Gateway profile state must be a local canonical directory");
+  if (parentReal && (await fs.realpath(stateDir)) === parentReal) {
+    throw new Error("Managed Gateway profile must differ from the node's own state");
   }
   const stat = await fs.stat(stateDir);
   if (stat.uid !== owner.uid || stat.gid !== owner.gid || (stat.mode & 0o777) !== 0o700) {

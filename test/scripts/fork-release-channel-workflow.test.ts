@@ -211,12 +211,16 @@ it("only publishes the tested legacy node carrier alongside the exact full Beta 
     if [[ "$1" == "release" && "$2" == "view" && "$3" == "$MODERN" ]]; then
       printf '{"isDraft":false,"isPrerelease":true,"targetCommitish":"%s","tagName":"%s"}\n' "$TARGET" "$MODERN"; return
     fi
+    if [[ "$1" == "release" && "$2" == "view" && -s "$RELEASE_ARGS" ]]; then
+      printf '{"isDraft":false,"isPrerelease":false,"targetCommitish":"%s","tagName":"%s"}\\n' "$TARGET" "$3"; return
+    fi
     if [[ "$1" == "release" && "$2" == "view" ]]; then return 1; fi
     if [[ "$1" == "release" && "$2" == "create" ]]; then printf '%s\n' "$@" > "$RELEASE_ARGS"; return; fi
     if [[ "$*" == *"git/ref/heads/omw/develop"* ]]; then printf '%s\n' "$TARGET"; return; fi
     if [[ "$*" == *"commits/v"* ]]; then printf '%s\n' "$SOURCE_COMMIT"; return; fi
     if [[ "$*" == *"contents/package.json"* ]]; then printf '{"version":"%s"}' "$BETA" | base64 -w0; return; fi
     if [[ "$*" == *"releases?per_page=100"* ]]; then return; fi
+    if [[ "$*" == *"releases/latest"* ]]; then printf 'v2026.12.24-omw.34\\n'; return; fi
     return 1
   }
   curl() { printf '{"beta":"%s"}\n' "$BETA"; }
@@ -246,4 +250,29 @@ it("only publishes the tested legacy node carrier alongside the exact full Beta 
   expect(published).toContain(modern);
   expect(published).toContain(target);
   expect(readFileSync(join(archive, "SHA256SUMS"), "utf8")).toMatch(/^[a-f0-9]{64}  openclaw.tgz/);
+});
+
+it("qualifies both real artifacts and the exact old release before either publication, only for the one carrier", () => {
+  const steps = workflow.jobs.publish.steps;
+  const index = steps.findIndex((step) =>
+    step.name?.startsWith("Qualify the released legacy supervisor"),
+  );
+  const check = steps[index];
+  expect(index).toBeGreaterThan(0);
+  expect(index).toBeLessThan(
+    steps.findIndex((step) => step.name === "Publish the successful branch tip"),
+  );
+  expect(index).toBeLessThan(
+    steps.findIndex(
+      (step) => step.name === "Publish the legacy-only node supervisor compatibility carrier",
+    ),
+  );
+  expect(check.if).toBe("needs.revisions.outputs.node_carrier == 'true'");
+  expect(check.run).toContain("d48d1666dab708eb084ccae47035cfad2c65f3d3bece01760b915db0d9bb4945");
+  expect(check.run).toContain("7f02586af2aa93ababa74499e1d7f84cdce53e64");
+  expect(check.run).toContain("sha256sum -c -");
+  expect(check.run).toContain("managed-node-launcher-refresh.test.ts");
+  expect(check.run).toContain("scripts/check-legacy-node-launcher-transition.mjs");
+  expect(check.run).toContain('"$root/old/package" "$root/carrier/package" "$root/modern/package"');
+  expect(source).not.toContain("workflow_dispatch: node-carrier");
 });

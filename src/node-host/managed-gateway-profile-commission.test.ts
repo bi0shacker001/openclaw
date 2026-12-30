@@ -73,3 +73,18 @@ it("refuses the node's own state and nonprivate workspaces", async () => {
     "private workspace",
   );
 });
+
+it("uses an ordinary symlinked service home without aliasing the node state", async () => {
+  const f = await fixture();
+  const alias = path.join(f.home, "service-home");
+  const actual = path.join(f.home, "actual-home");
+  await fs.mkdir(actual, { mode: 0o700 });
+  await fs.symlink(actual, alias, "dir");
+  const env = { HOME: alias, OPENCLAW_STATE_DIR: path.join(alias, ".openclaw") };
+  await expect(
+    commissionManagedGatewayProfile({ agentId: "synthetic", workspacePath: f.workspacePath, env }),
+  ).resolves.toBe("managed-synthetic");
+  expect(
+    await fs.stat(path.join(actual, ".openclaw-managed-synthetic/openclaw.json")),
+  ).toMatchObject({ size: expect.any(Number) });
+});
