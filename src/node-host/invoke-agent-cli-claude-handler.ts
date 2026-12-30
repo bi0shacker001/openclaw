@@ -1,5 +1,6 @@
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import type { DesktopHostConfig } from "../config/types.desktop.js";
+import type { ManagedLinuxDesktop } from "../gateway/desktop/managed-linux.js";
 import { createExecApprovalPolicySnapshot } from "../infra/exec-approvals.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../plugins/types.js";
 import type { OpenClawPluginNodeHostCommandContext } from "../plugins/types.node-host.js";
@@ -25,6 +26,7 @@ export type NodeHostInvokeRuntime = {
   gatewayTlsFingerprint?: string;
   gatewayCloudflareAccess?: CloudflareAccessCredentials;
   desktopHostConfig?: DesktopHostConfig;
+  managedDesktop?: ManagedLinuxDesktop;
   emitProgress?: (text: string) => Promise<void>;
 };
 

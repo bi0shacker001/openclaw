@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import type { DesktopHostConfig } from "../config/types.desktop.js";
+import type { ManagedLinuxDesktop } from "../gateway/desktop/managed-linux.js";
 import { classifyRfbSecurity, connectRfbServer } from "../gateway/desktop/rfb-probe.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { NODE_DESKTOP_ATTACH_PATH } from "../shared/node-desktop-stream.js";
@@ -102,6 +103,7 @@ async function runNodeDesktopStreamCommand(params: {
   gatewayCloudflareAccess?: CloudflareAccessCredentials;
   port: number;
   passwordFile?: string;
+  managedPassword?: string;
   username?: string;
   signal: AbortSignal;
   emitStatus?: (status: string) => Promise<void>;
@@ -137,7 +139,7 @@ async function runNodeDesktopStreamCommand(params: {
     }
     const vncPassword =
       auth === "vnc-password" || (auth === "ard-account" && params.username)
-        ? await readVncPassword(params.passwordFile, params.signal)
+        ? (params.managedPassword ?? (await readVncPassword(params.passwordFile, params.signal)))
         : undefined;
     if (params.username && !isWorkerDesktopArdPassword(vncPassword)) {
       throw new Error(
@@ -171,6 +173,7 @@ export async function invokeNodeDesktopStream(params: {
   gatewayTlsFingerprint?: string;
   gatewayCloudflareAccess?: CloudflareAccessCredentials;
   config?: DesktopHostConfig;
+  managedDesktop?: ManagedLinuxDesktop;
   signal?: AbortSignal;
   emitStatus?: (status: string) => Promise<void>;
 }): Promise<void> {
@@ -181,13 +184,21 @@ export async function invokeNodeDesktopStream(params: {
     throw new Error("desktop host streaming is disabled on this node");
   }
   const command = decodeDesktopStreamParams(params.paramsJSON);
+  if (params.signal.aborted) {
+    return;
+  }
+  const managed = params.managedDesktop ? await params.managedDesktop.acquire() : undefined;
+  if (params.signal.aborted) {
+    return;
+  }
   await runNodeDesktopStreamCommand({
     command,
     gatewayUrl: params.gatewayUrl,
     gatewayTlsFingerprint: params.gatewayTlsFingerprint,
     gatewayCloudflareAccess: params.gatewayCloudflareAccess,
-    port: params.config.port ?? DEFAULT_DESKTOP_PORT,
+    port: managed?.attachment.port ?? params.config.port ?? DEFAULT_DESKTOP_PORT,
     passwordFile: params.config.passwordFile,
+    managedPassword: managed?.vncPassword,
     signal: params.signal,
     emitStatus: params.emitStatus,
   });

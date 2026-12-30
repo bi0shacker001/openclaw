@@ -165,6 +165,16 @@ export async function prepareNodeHostRuntime(params?: {
     platform,
     ephemeral: params?.ephemeral,
   });
+  // The managed persona's own desktop must never attach the machine-wide
+  // default VNC port. Explicit ports retain the ordinary paired-node behavior.
+  const managedDesktop =
+    params?.managedGatewayControl === true &&
+    desktopHostConfig.enabled === true &&
+    desktopHostConfig.managed === true &&
+    desktopHostConfig.port === undefined &&
+    platform === "linux"
+      ? (await import("../gateway/desktop/managed-linux.js")).createManagedLinuxDesktop()
+      : undefined;
   const availabilityContext = { config, env };
   const resolvePluginNodeHost = () =>
     listRegisteredNodeHostCapsAndCommands(
@@ -656,6 +666,7 @@ export async function prepareNodeHostRuntime(params?: {
                   ? { gatewayCloudflareAccess: gatewayConnection.cloudflareAccess }
                   : {}),
                 desktopHostConfig,
+                managedDesktop,
                 ...(progress ? { emitProgress: (text) => progress.write(text) } : {}),
                 installedAppsSharingEnabled,
                 pluginCommandContext,
@@ -701,6 +712,7 @@ export async function prepareNodeHostRuntime(params?: {
           const cleanup = settleNodeHostCleanup([
             disconnectCleanup.catch(() => {}).then(notifyRegisteredNodeHostCommandDisconnect),
             idleCleanup,
+            managedDesktop?.stop(),
           ]).finally(() => {
             pendingDisconnectCleanups -= 1;
           });
