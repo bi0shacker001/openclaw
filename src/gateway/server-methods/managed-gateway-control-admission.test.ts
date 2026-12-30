@@ -51,6 +51,14 @@ function fixture() {
 describe("native managed Gateway parent binding", () => {
   it("accepts only exact bounded lifecycle params", () => {
     expect(parseManagedGatewayControlParams(request)).toEqual(request);
+    const set = { agentId: request.agentId, action: "setSharedRoot", sharedRoot: "/srv/shared" };
+    expect(parseManagedGatewayControlParams(set)).toEqual(set);
+    expect(parseManagedGatewayControlParams({ ...set, sharedRoot: null })).toEqual({
+      ...set,
+      sharedRoot: null,
+    });
+    expect(parseManagedGatewayControlParams({ ...set, sharedRoot: "" })).toBeUndefined();
+    expect(parseManagedGatewayControlParams({ ...set, other: true })).toBeUndefined();
     for (const invalid of [
       { ...request, url: "other" },
       { ...request, action: "restart" },

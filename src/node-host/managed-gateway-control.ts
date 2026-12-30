@@ -4,16 +4,18 @@ import {
   type ManagedGatewayLaunch,
   type ManagedGatewayProcess,
 } from "./managed-gateway-process.js";
+import type { ManagedGatewaySharedRootConfig } from "./managed-gateway-shared-root-config.js";
 
 export type ManagedGatewayState = "stopped" | "started" | "failed";
-export type ManagedGatewayAction = "start" | "stop" | "status";
+export type ManagedGatewayAction = "start" | "stop" | "status" | "setSharedRoot";
 
 export type ManagedGatewayControl = {
   parentConnected(): void;
   parentDisconnected(): Promise<void>;
   request(
     action: ManagedGatewayAction,
-  ): Promise<{ state: ManagedGatewayState; sharedRoot?: string }>;
+    sharedRoot?: string | null,
+  ): Promise<{ state: ManagedGatewayState; sharedRoot?: string; sharedRootEditable?: true }>;
   /**
    * Runs a native request against the already-started child. Never starts it. The signal aborts and the
    * result is discarded if the parent connection, the child process or its generation changes.
@@ -36,6 +38,7 @@ type Entry = {
  */
 export function createManagedGatewayControl(params: {
   launch: ManagedGatewayLaunch;
+  sharedRootConfig?: ManagedGatewaySharedRootConfig;
   startProcess?: typeof startManagedGatewayProcess;
   onFailure?: (error: Error) => void;
 }): ManagedGatewayControl {
@@ -88,12 +91,29 @@ export function createManagedGatewayControl(params: {
     state = "stopped";
   };
 
+  let sharedRootEditable = false;
+  const readSharedRoot = async () => {
+    if (!params.sharedRootConfig) return;
+    const result = await params.sharedRootConfig.read();
+    params.launch.sharedRoot = result.root;
+    sharedRootEditable = result.editable;
+  };
+  const status = () => ({
+    state,
+    ...(params.launch.sharedRoot ? { sharedRoot: params.launch.sharedRoot } : {}),
+    ...(sharedRootEditable ? { sharedRootEditable: true as const } : {}),
+  });
+
   const startCurrent = async (startGeneration: number) => {
     if (closed || !connected || startGeneration !== generation) {
       throw new Error("Managed Gateway start rejected: parent connection is not current");
     }
     if (current) {
       return;
+    }
+    await readSharedRoot();
+    if (closed || !connected || startGeneration !== generation) {
+      throw new Error("Managed Gateway start rejected: parent connection was lost");
     }
     const entry: Entry = { queries: new Set() };
     const onUnexpectedExit = (error: Error) => {
@@ -146,23 +166,47 @@ export function createManagedGatewayControl(params: {
       revoke();
       return enqueue(stopCurrent);
     },
-    async request(action) {
+    async request(action, sharedRoot) {
       if (action === "status") {
-        return {
-          state,
-          ...(params.launch.sharedRoot ? { sharedRoot: params.launch.sharedRoot } : {}),
-        };
+        return enqueue(async () => {
+          if (!current) await readSharedRoot();
+          return status();
+        });
       }
       if (action === "stop") {
         await enqueue(stopCurrent);
-        return { state };
+        return status();
+      }
+      if (action === "setSharedRoot") {
+        const requestGeneration = generation;
+        const assertCurrent = () => {
+          if (
+            closed ||
+            !connected ||
+            requestGeneration !== generation ||
+            current ||
+            state !== "stopped"
+          ) {
+            throw new Error(
+              "Stop the managed Gateway before changing its shared workspace under the current parent",
+            );
+          }
+        };
+        return enqueue(async () => {
+          assertCurrent();
+          if (!params.sharedRootConfig || sharedRoot === undefined)
+            throw new Error("Shared workspace configuration unavailable");
+          params.launch.sharedRoot = await params.sharedRootConfig.write(sharedRoot, assertCurrent);
+          sharedRootEditable = true;
+          return status();
+        });
       }
       if (closed || !connected) {
         throw new Error("Managed Gateway start rejected: no connected parent");
       }
       const startGeneration = generation;
       await enqueue(() => startCurrent(startGeneration));
-      return { state };
+      return status();
     },
     async query(run) {
       const entry = current;

@@ -766,6 +766,33 @@ describe("buildAgentSystemPrompt", () => {
     expect(prompt).not.toContain("`send`: `target` + `message`.");
   });
 
+  it("shows the parent-managed shared workspace only with available host file tools", () => {
+    vi.stubEnv("OPENCLAW_MANAGED_GATEWAY_CHILD", "1");
+    vi.stubEnv("OPENCLAW_MANAGED_GATEWAY_SHARED_ROOT", "/srv/shared");
+    try {
+      const baseline = { workspaceDir: "/private/workspace", toolNames: ["read", "write"] };
+      expect(renderPrompt(baseline)).toContain("Working directory: /private/workspace");
+      expect(renderPrompt(baseline)).toContain("Shared workspace directory: /srv/shared");
+      for (const override of [
+        { fsWorkspaceOnly: true },
+        { sandboxInfo: { enabled: true } },
+        { workerPlacement: true },
+        { toolNames: ["message"] },
+      ]) {
+        expect(renderPrompt({ ...baseline, ...override })).not.toContain(
+          "Shared workspace directory:",
+        );
+      }
+      vi.stubEnv("OPENCLAW_MANAGED_GATEWAY_SHARED_ROOT", "");
+      expect(renderPrompt(baseline)).not.toContain("Shared workspace directory:");
+      vi.stubEnv("OPENCLAW_MANAGED_GATEWAY_CHILD", "0");
+      vi.stubEnv("OPENCLAW_MANAGED_GATEWAY_SHARED_ROOT", "/srv/shared");
+      expect(renderPrompt(baseline)).not.toContain("Shared workspace directory:");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("keys the stable directory roles by runtime cwd without moving agent files", () => {
     const params = { workspaceDir: "/tmp/openclaw", fsWorkspaceOnly: true };
     const prompts = ["/tmp/repo-a", "/tmp/repo-b", "/tmp/repo-a"].map((runtimeCwd) =>

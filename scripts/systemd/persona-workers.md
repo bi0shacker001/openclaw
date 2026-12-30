@@ -165,13 +165,18 @@ launch policy still apply, and the binding is checked again just before the
 relay is dispatched. `gateway.terminal.v1` is advertised only for this
 purpose and is refused by generic `node.invoke`.
 
-A managed persona may also have a separate shared directory provisioned with
-the ordinary service account/group or ACL and labelled for the existing
-service policy. Set `OPENCLAW_MANAGED_GATEWAY_SHARED_ROOT=<absolute directory>`
-in the managed worker's existing service-owned environment to advertise that
-root in the existing lifecycle status reply. It must be an existing directory accessible to that user, not the
-private workspace, home/profile state, or an ancestor/descendant of them.
-Each managed node must see the same underlying storage when sharing is
-intended. This does not provision storage across machines or change the
-agent's existing file-tool/sandbox policy; the original private workspace is
+A managed persona may also use a separately provisioned existing shared directory.
+On a single VM, use an ordinary group-owned directory or ACL shared with the
+selected service accounts (for example, provision a dedicated setgid `2770`
+directory under `/srv` with the existing Foreman/Ansible account management).
+In Devices, select the exact managed persona, stop the subordinate Gateway,
+check its status, enter the canonical absolute shared workspace directory,
+and save. Select the same underlying storage for each participating persona.
+Start the child explicitly when ready. Clearing the setting removes only the
+profile selection, not the directory or its files. The older service-owned
+`OPENCLAW_MANAGED_GATEWAY_SHARED_ROOT` setting remains the default until a
+profile selection or explicit clear supersedes it. The directory must be
+accessible to that account, separate from its private workspace, home and
+profile state. The setting neither provisions storage across machines nor
+changes existing file-tool or sandbox restrictions; the private workspace is
 unchanged.

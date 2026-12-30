@@ -1,24 +1,12 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { RequiredAgentDeviceBindings } from "../../config/required-agent-device-placement.js";
+import type { ManagedGatewayControlParams } from "../../node-host/managed-gateway-control-params.js";
 import type { NodeWorkerSupervisorTransport } from "../node-registry-private.js";
 import { captureRequiredDeviceTransportProof } from "../worker-environments/required-device-transport.js";
-
-export type ManagedGatewayControlParams = { agentId: string; action: "start" | "stop" | "status" };
-
-export function parseManagedGatewayControlParams(
-  value: unknown,
-): ManagedGatewayControlParams | undefined {
-  if (
-    !isRecord(value) ||
-    Object.keys(value).length !== 2 ||
-    typeof value.agentId !== "string" ||
-    !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(value.agentId) ||
-    (value.action !== "start" && value.action !== "stop" && value.action !== "status")
-  ) {
-    return;
-  }
-  return { agentId: value.agentId, action: value.action };
-}
+export {
+  parseManagedGatewayControlParams,
+  type ManagedGatewayControlParams,
+} from "../../node-host/managed-gateway-control-params.js";
 
 export function parseManagedGatewaySessionsListParams(
   value: unknown,

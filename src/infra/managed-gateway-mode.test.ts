@@ -7,6 +7,12 @@ describe("native supervised managed Gateway runtime mode", () => {
     expect(mode.isParentManagedGatewayExecution({ [mode.MANAGED_GATEWAY_CHILD_ENV]: "1" })).toBe(
       false,
     );
+    expect(
+      mode.getParentManagedGatewaySharedRoot({
+        [mode.MANAGED_GATEWAY_CHILD_ENV]: "1",
+        [mode.MANAGED_GATEWAY_SHARED_ROOT_ENV]: "/srv/shared",
+      }),
+    ).toBeUndefined();
   });
   it("cannot enable a managed launch marker without the existing native parent IPC", async () => {
     const mode = await import("./managed-gateway-mode.js");
@@ -27,6 +33,19 @@ describe("native supervised managed Gateway runtime mode", () => {
     expect(mode.isParentManagedGatewayExecution({ [mode.MANAGED_GATEWAY_CHILD_ENV]: "1" })).toBe(
       false,
     );
+  });
+  it("reports only the parent-selected shared workspace captured at launch", async () => {
+    const mode = await import("./managed-gateway-mode.js");
+    mode.captureParentManagedGatewayExecutionMode(
+      {
+        [mode.MANAGED_GATEWAY_CHILD_ENV]: "1",
+        [mode.MANAGED_GATEWAY_SHARED_ROOT_ENV]: "/srv/shared",
+      },
+      true,
+    );
+    expect(
+      mode.getParentManagedGatewaySharedRoot({ [mode.MANAGED_GATEWAY_SHARED_ROOT_ENV]: "/other" }),
+    ).toBe("/srv/shared");
   });
   it("retains child execution mode if a later environment removes the marker", async () => {
     const mode = await import("./managed-gateway-mode.js");

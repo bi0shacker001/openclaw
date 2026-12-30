@@ -43,6 +43,8 @@ export function ManagedGatewayPanel(props: {
 }) {
   const [state, setState] = createSignal<ManagedLifecycleState>();
   const [sharedRoot, setSharedRoot] = createSignal<string>();
+  const [sharedRootEditable, setSharedRootEditable] = createSignal(false);
+  const [sharedRootDraft, setSharedRootDraft] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [notice, setNotice] = createSignal<Notice>();
   const [restartRequired, setRestartRequired] = createSignal(false);
@@ -96,17 +98,25 @@ export function ManagedGatewayPanel(props: {
     }
   }
 
-  async function lifecycle(action: "start" | "stop" | "status") {
+  async function lifecycle(
+    action: "start" | "stop" | "status" | "setSharedRoot",
+    root?: string | null,
+  ) {
     const payload = await run({
       nodeId: props.nodeId,
       agentId: props.agentId,
       command: MANAGED_GATEWAY_LIFECYCLE_COMMAND,
-      params: { agentId: props.agentId, action },
+      params: {
+        agentId: props.agentId,
+        action,
+        ...(action === "setSharedRoot" ? { sharedRoot: root } : {}),
+      },
     });
     const next = parseLifecycleState(payload);
     if (!next) {
       setState(undefined);
       setSharedRoot(undefined);
+      setSharedRootEditable(false);
       setPlugins(undefined);
       setSecrets(undefined);
       setConfirmDelete(undefined);
@@ -115,9 +125,11 @@ export function ManagedGatewayPanel(props: {
       return;
     }
     setState(next);
-    setSharedRoot(
-      isRecord(payload) && typeof payload.sharedRoot === "string" ? payload.sharedRoot : undefined,
-    );
+    const selectedRoot =
+      isRecord(payload) && typeof payload.sharedRoot === "string" ? payload.sharedRoot : undefined;
+    setSharedRoot(selectedRoot);
+    setSharedRootEditable(isRecord(payload) && payload.sharedRootEditable === true);
+    setSharedRootDraft(selectedRoot ?? "");
     if (next !== "started") {
       setPlugins(undefined);
       setSecrets(undefined);
@@ -260,6 +272,41 @@ export function ManagedGatewayPanel(props: {
           </Show>
         </div>
       </div>
+      <Show when={props.lifecycle && state() === "stopped" && sharedRootEditable()}>
+        <div class="settings-row">
+          <div class="settings-row__text">
+            <label class="settings-row__title" for={`managed-shared-root-${props.nodeId}`}>
+              {t("devices.managedGateway.sharedRootDirectory")}
+            </label>
+            <span class="settings-row__desc">
+              {t("devices.managedGateway.sharedRootDescription")}
+            </span>
+          </div>
+          <div class="settings-row__control">
+            <input
+              id={`managed-shared-root-${props.nodeId}`}
+              class="input"
+              value={sharedRootDraft()}
+              onInput={(event) => setSharedRootDraft(event.currentTarget.value)}
+              disabled={busy()}
+            />
+            <button
+              class="btn btn--sm"
+              disabled={busy() || !sharedRootDraft().trim() || sharedRootDraft() === sharedRoot()}
+              onClick={() => void lifecycle("setSharedRoot", sharedRootDraft().trim())}
+            >
+              {t("common.save")}
+            </button>
+            <button
+              class="btn btn--sm"
+              disabled={busy() || !sharedRoot()}
+              onClick={() => void lifecycle("setSharedRoot", null)}
+            >
+              {t("devices.managedGateway.clearSharedRoot")}
+            </button>
+          </div>
+        </div>
+      </Show>
       <Show when={props.admin && started() ? plugins() : undefined}>
         {(loaded) => (
           <PluginRows

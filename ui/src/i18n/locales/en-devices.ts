@@ -220,6 +220,10 @@ const enDevices = {
       title: "Subordinate Gateway",
       state: "State: {state}",
       sharedRoot: "Shared workspace: {path}",
+      sharedRootDirectory: "Shared workspace directory",
+      clearSharedRoot: "Clear shared workspace",
+      sharedRootDescription:
+        "Use an existing directory accessible to this node account. The private workspace is unchanged.",
       stateUnknown: "not checked",
       stateStopped: "stopped",
       stateStarted: "running",

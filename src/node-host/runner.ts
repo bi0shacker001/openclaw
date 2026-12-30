@@ -80,12 +80,14 @@ import {
   parseManagedGatewayAdminRequest,
   runManagedGatewayAdmin,
 } from "./managed-gateway-admin.js";
+import { parseManagedGatewayControlParams } from "./managed-gateway-control-params.js";
 import { createManagedGatewayControl } from "./managed-gateway-control.js";
 import { resolveManagedGatewayLaunch } from "./managed-gateway-process.js";
 import {
   callManagedGatewayLocalRpc,
   listManagedGatewaySessions,
 } from "./managed-gateway-sessions.js";
+import { createManagedGatewaySharedRootConfig } from "./managed-gateway-shared-root-config.js";
 import {
   prepareManagedNodeConversion,
   parseManagedNodeConversionRequest,
@@ -225,9 +227,19 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   if (managedGatewayLaunch && (opts.ephemeral || opts.stopAfterFirstConnect)) {
     throw new Error("A managed Gateway process requires a long-running, persistent node host");
   }
+  const managedPersona = managedGatewayLaunch ? readPersonaWorker() : undefined;
   const managedGateway = managedGatewayLaunch
     ? createManagedGatewayControl({
         launch: managedGatewayLaunch,
+        ...(managedPersona?.workerType === "managed"
+          ? {
+              sharedRootConfig: createManagedGatewaySharedRootConfig({
+                launch: managedGatewayLaunch,
+                agentId: managedPersona.agentId,
+                workspacePath: managedPersona.workspacePath,
+              }),
+            }
+          : {}),
         onFailure: (error) => {
           writeStderrLine(`Managed Gateway process failed: ${formatErrorMessage(error)}`);
         },
@@ -744,8 +756,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
 
   async function requestManagedGatewayControl(frame: NodeInvokeRequestPayload): Promise<void> {
     const responder = createNodeInvokeResponder(client, frame);
-    const params = safeParseJsonRecord(frame.paramsJSON ?? "");
-    const action = params?.action;
+    const params = parseManagedGatewayControlParams(safeParseJsonRecord(frame.paramsJSON ?? ""));
     if (
       !managedGateway ||
       stopping ||
@@ -756,20 +767,19 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     }
     try {
       const persona = readPersonaWorker();
-      if (
-        !params ||
-        Object.keys(params).length !== 2 ||
-        persona?.workerType !== "managed" ||
-        params.agentId !== persona.agentId ||
-        (action !== "start" && action !== "stop" && action !== "status")
-      ) {
+      if (!params || persona?.workerType !== "managed" || params.agentId !== persona.agentId) {
         await responder.error(
           "INVALID_REQUEST",
           "Managed Gateway control requires the exact bound persona and lifecycle action",
         );
         return;
       }
-      await responder.json(await managedGateway.request(action));
+      await responder.json(
+        await managedGateway.request(
+          params.action,
+          params.action === "setSharedRoot" ? params.sharedRoot : undefined,
+        ),
+      );
     } catch {
       await responder.error(
         "UNAVAILABLE",
