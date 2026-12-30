@@ -71,8 +71,36 @@ Stopping either service preserves the account, state and workspace.
 
 For a parent-managed persona host, add `OPENCLAW_PERSONA_WORKER_TYPE=managed`
 to its existing service-owned configuration and use `workerType: "managed"`
-in the matching Gateway persona binding. A legacy persona worker or ordinary
-node cannot satisfy that binding, and a missing or disconnected managed node
+in the matching Gateway persona binding. A dedicated Linux service account may
+explicitly select `OPENCLAW_PERSONA_ISOLATION=account` instead of the SELinux
+context mode. This requires the real nonroot account and group, canonical
+workspace with private 0700 ownership, and no SELinux context settings in
+that service environment. The default remains `selinux` and existing strict
+persona workers keep their SELinux requirements. Account isolation is Linux
+account permissions, not a claim of SELinux confinement.
+
+For an existing dedicated user-systemd node service, adopt **in place** using
+a normal drop-in on its existing unit (retain the configured state directory,
+profile, existing paired device identity and current workspace):
+
+```ini
+[Service]
+Environment=OPENCLAW_PERSONA_ID=<existing-agent-id>
+Environment=OPENCLAW_PERSONA_USER=<existing-service-account>
+Environment=OPENCLAW_PERSONA_WORKSPACE=<existing-absolute-private-workspace>
+Environment=OPENCLAW_PERSONA_WORKER_TYPE=managed
+Environment=OPENCLAW_PERSONA_ISOLATION=account
+```
+
+For this explicit account mode, remove any obsolete persona SELinux context
+settings from the existing service environment (do not change OS policy or
+workspace data). Apply the drop-in and restart the same existing node through
+its normal service owner or host management path once, then set the matching
+Gateway binding to `managed`. Do not install another unit, recreate the account,
+or re-pair the node. Its signed live managed identity must match before the
+Gateway can schedule it. Subsequent managed updates use the Gateway's native
+on-use update and WebUI, not repeated host-side manual updates.
+A legacy persona worker or ordinary node cannot satisfy that binding, and a missing or disconnected managed node
 does not move the persona to the Gateway.
 
 The parent Gateway requests its exact release when it attempts to use
