@@ -13,7 +13,14 @@ import {
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const source = readFileSync(".github/workflows/fork-build.yml", "utf8");
 const workflow = parse(source) as {
-  jobs: Record<string, { steps: Array<{ id?: string; name?: string; run?: string; if?: string }> }>;
+  jobs: Record<
+    string,
+    {
+      if?: string;
+      needs?: string | string[];
+      steps: Array<{ id?: string; name?: string; run?: string; if?: string }>;
+    }
+  >;
 };
 const mode = workflow.jobs.revisions.steps.find((step) => step.id === "release_mode")!.run!;
 const publish = workflow.jobs.publish.steps.find(
@@ -45,6 +52,136 @@ it.each([
   });
   expect(result.status, result.stderr).toBe(0);
   expect(readWorkflowOutputs(output)).toEqual({ bridge: expected, has_modern: hasModern });
+});
+
+it("checks for a new upstream beta or pending work only on ordinary canonical pushes", () => {
+  const probe = workflow.jobs.push_beta_probe;
+  const sync = workflow.jobs.sync;
+  const revisions = workflow.jobs.revisions;
+  const common = {
+    repository: "bi0shacker001/openclaw",
+    ref: "refs/heads/omw/develop",
+    eventName: "push" as const,
+    runAttempt: 1,
+  };
+  expect(evaluateWorkflowCondition(probe.if!, { ...common, actor: "developer" })).toBe(true);
+  expect(evaluateWorkflowCondition(probe.if!, { ...common, actor: "github-actions[bot]" })).toBe(
+    false,
+  );
+  expect(evaluateWorkflowCondition(probe.if!, { ...common, ref: "refs/heads/other" })).toBe(false);
+  expect(evaluateWorkflowCondition(probe.if!, { ...common, eventName: "schedule" })).toBe(false);
+  expect(
+    evaluateWorkflowCondition(sync.if!, {
+      ...common,
+      additionalNeeds: { push_beta_probe: { result: "success", outputs: { required: "false" } } },
+    }),
+  ).toBe(false);
+  expect(
+    evaluateWorkflowCondition(sync.if!, {
+      ...common,
+      additionalNeeds: { push_beta_probe: { result: "success", outputs: { required: "true" } } },
+    }),
+  ).toBe(true);
+  expect(
+    evaluateWorkflowCondition(sync.if!, {
+      ...common,
+      eventName: "schedule",
+      additionalNeeds: { push_beta_probe: { result: "skipped", outputs: {} } },
+    }),
+  ).toBe(true);
+  expect(
+    evaluateWorkflowCondition(revisions.if!, {
+      ...common,
+      additionalNeeds: { sync: { result: "failure", outputs: {} } },
+    }),
+  ).toBe(true);
+  expect(
+    evaluateWorkflowCondition(revisions.if!, {
+      ...common,
+      eventName: "schedule",
+      additionalNeeds: { sync: { result: "failure", outputs: {} } },
+    }),
+  ).toBe(false);
+  expect(source).toContain("concurrency: fork-sync");
+  expect(source).toContain("cron: '47 * * * *'");
+});
+
+it("does not fetch canonical ancestry for current beta, but retries new or held work", () => {
+  const root = tempDirs.make("fork-push-probe-");
+  const output = join(root, "output");
+  const script = workflow.jobs.push_beta_probe.steps[0]!.run!;
+  const stub = `curl() { if [[ "$FAIL" == "npm" ]]; then return 1; fi; printf '{"beta":"%s"}' "$BETA"; }
+  gh() { if [[ "$FAIL" == "github" ]]; then return 1; fi; if [[ "$*" == *matching-refs* ]]; then printf '%s' "$CHECKPOINT"; else printf '%s' "$STATE"; fi; }
+  `;
+  for (const [state, checkpoint, failure, expected] of [
+    [{ beta: "2026.12.24-beta.3", complete: true, pending: {} }, "a".repeat(40), "", "false"],
+    [{ beta: "2026.12.24-beta.2", complete: true, pending: {} }, "a".repeat(40), "", "true"],
+    [{ beta: "2026.12.24-beta.3", complete: false, pending: {} }, "a".repeat(40), "", "true"],
+    [
+      { beta: "2026.12.24-beta.3", complete: true, pending: { a: "conflict" } },
+      "a".repeat(40),
+      "",
+      "true",
+    ],
+    [{}, "", "", "true"],
+    [{}, "", "npm", undefined],
+    [{}, "", "github", undefined],
+  ] as const) {
+    writeFileSync(output, "");
+    const result = runWorkflowShellScript(stub + script, {
+      cwd: root,
+      linuxWorkflow: true,
+      env: {
+        ...process.env,
+        GITHUB_OUTPUT: output,
+        GITHUB_REPOSITORY: "fixture/repo",
+        BETA: "2026.12.24-beta.3",
+        STATE: JSON.stringify(state),
+        CHECKPOINT: checkpoint,
+        FAIL: failure,
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(readWorkflowOutputs(output).required).toBe(expected);
+  }
+});
+
+it("adds ordinary pushed revisions and native clean picks exactly once, including a no-op sync", () => {
+  const root = tempDirs.make("fork-push-matrix-");
+  const out = join(root, "out");
+  const matrix = workflow.jobs.revisions.steps.find((step) => step.id === "build_matrix")!.run!;
+  const a = "a".repeat(40),
+    b = "b".repeat(40),
+    c = "c".repeat(40);
+  for (const [pushed, sync, expected] of [
+    [[a, b], [], [a, b]],
+    [
+      [a, b],
+      [b, c],
+      [a, b, c],
+    ],
+    [[], [c], [c]],
+    [[a], [], [a]],
+  ] as const) {
+    writeFileSync(out, "");
+    const result = runWorkflowShellScript(matrix, {
+      cwd: root,
+      linuxWorkflow: true,
+      env: {
+        ...process.env,
+        GITHUB_OUTPUT: out,
+        PUSH_COMMITS: JSON.stringify(pushed),
+        COMMITS: JSON.stringify(sync),
+        TARGET: expected.at(-1)!,
+        CARRIER: "false",
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(readWorkflowOutputs(out).commits)).toEqual(expected);
+    expect(JSON.parse(readWorkflowOutputs(out).builds)).toEqual(
+      expected.map((sha) => ({ sha, kind: "normal" })),
+    );
+  }
 });
 
 it("publishes qualified Dev metadata with native ordinary fast-forward Git refs and never moves the source ref", () => {

@@ -263,6 +263,9 @@ def main(base, upstream, beta):
             print(f"::warning::{sha} has no isolated merge delta. Retrying next sync.")
     complete = not read("rev-list", "-1", tip, "--not", *sorted(frontier))
     if not new and not builds and pending == state["pending"] and state.get("beta") == beta:
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+            print("commits=[]", file=output)
+            print("tip="+start, file=output)
         return
     record = dict(frontier=sorted(frontier), pending=pending, tip=read("rev-parse", "HEAD"),
                   upstream=tip, beta=beta, complete=complete, results=results)

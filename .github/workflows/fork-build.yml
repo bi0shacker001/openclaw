@@ -15,8 +15,46 @@ permissions:
   contents: read
 
 jobs:
+  push_beta_probe:
+    if: github.event_name == 'push' && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/omw/develop' && github.actor != 'github-actions[bot]' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    outputs:
+      required: ${{ steps.probe.outputs.required }}
+    steps:
+      - id: probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # GitHub schedules are best-effort; a normal source push also cheaply
+          # notices a new official beta or an unfinished conflict checkpoint.
+          # A temporary read failure must not block ordinary source packaging.
+          if ! beta=$(curl -fsS --retry 1 --max-time 10 https://registry.npmjs.org/-/package/openclaw/dist-tags | jq -er .beta) || ! [[ "$beta" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then
+            echo "::warning::Could not read official beta; ordinary source package will continue"
+            exit 0
+          fi
+          if ! checkpoint=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/omw/sync-state" --jq '.[] | select(.ref == "refs/heads/omw/sync-state") | .object.sha'); then
+            echo "::warning::Could not read beta checkpoint; ordinary source package will continue"
+            exit 0
+          fi
+          if [[ -z "$checkpoint" ]]; then
+            echo required=true >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! state=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$checkpoint" --jq .message); then
+            echo "::warning::Could not read beta checkpoint; ordinary source package will continue"
+            exit 0
+          fi
+          if jq -e --arg beta "$beta" '.beta == $beta and .complete == true and (.pending | type == "object" and length == 0)' <<< "$state" >/dev/null; then
+            echo required=false >> "$GITHUB_OUTPUT"
+          else
+            echo required=true >> "$GITHUB_OUTPUT"
+          fi
+
   sync:
-    if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.sync_beta)) && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/omw/develop'
+    needs: push_beta_probe
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.sync_beta) || (github.event_name == 'push' && needs.push_beta_probe.outputs.required == 'true')) && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/omw/develop' }}
     runs-on: ubuntu-latest
     concurrency: fork-sync
     permissions:
@@ -57,14 +95,14 @@ jobs:
           beta=$(curl -fsS --retry 3 https://registry.npmjs.org/-/package/openclaw/dist-tags | jq -er .beta)
           [[ "$beta" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
           gh api "repos/openclaw/openclaw/releases/tags/v$beta" --jq '.prerelease and (.draft | not)' | grep -qx true
-          git cat-file blob 9a2a3fe2bfa3e7bf258af4b65faf72ef25790586 | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git "$beta"
+          git cat-file blob 78a39770e41519865077f1c044de0b0eff53b909 | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git "$beta"
 
   revisions:
     needs: sync
-    if: ${{ !cancelled() && (needs.sync.result == 'skipped' || needs.sync.result == 'success') && github.repository == 'bi0shacker001/openclaw' && !github.event.deleted }}
+    if: ${{ !cancelled() && (needs.sync.result == 'skipped' || needs.sync.result == 'success' || github.event_name == 'push') && github.repository == 'bi0shacker001/openclaw' && !github.event.deleted }}
     runs-on: ubuntu-latest
     outputs:
-      commits: ${{ steps.bridge_followup.outputs.commits || needs.sync.outputs.commits || steps.list.outputs.commits }}
+      commits: ${{ steps.build_matrix.outputs.commits }}
       tip: ${{ needs.sync.outputs.tip || github.sha }}
       bridge: ${{ steps.release_mode.outputs.bridge }}
       node_carrier: ${{ steps.carrier_mode.outputs.node_carrier }}
@@ -94,7 +132,7 @@ jobs:
           [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
           jq -cn --arg sha "$TARGET" '[$sha]' | sed 's/^/commits=/' >> "$GITHUB_OUTPUT"
       - id: list
-        if: needs.sync.result == 'skipped'
+        if: github.event_name == 'push' || needs.sync.result == 'skipped'
         env:
           GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
@@ -128,12 +166,16 @@ jobs:
           echo "node_carrier=$carrier" >> "$GITHUB_OUTPUT"
       - id: build_matrix
         env:
-          COMMITS: ${{ steps.bridge_followup.outputs.commits || needs.sync.outputs.commits || steps.list.outputs.commits }}
+          COMMITS: ${{ steps.bridge_followup.outputs.commits || needs.sync.outputs.commits }}
+          PUSH_COMMITS: ${{ steps.list.outputs.commits }}
           TARGET: ${{ needs.sync.outputs.tip || github.sha }}
           CARRIER: ${{ steps.carrier_mode.outputs.node_carrier }}
         run: |
           set -euo pipefail
-          commits="${COMMITS:-[]}"
+          # Preserve every ordinary pushed revision as well as any clean upstream
+          # picks from the same run. Avoid building an identical revision twice.
+          commits=$(jq -cn --argjson pushed "${PUSH_COMMITS:-[]}" --argjson synced "${COMMITS:-[]}" '$pushed + $synced | reduce .[] as $sha ([]; if index($sha) == null then . + [$sha] else . end)')
+          echo "commits=$commits" >> "$GITHUB_OUTPUT"
           [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
           # Normal packages retain upstream beta naming. One additional exact
           # tip package is a legacy-only node carrier, not a Dev or Beta build.
