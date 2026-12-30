@@ -13,7 +13,8 @@ export function readPersonaWorker() {
   if (
     agentId === undefined &&
     env.OPENCLAW_PERSONA_USER === undefined &&
-    env.OPENCLAW_PERSONA_WORKER_TYPE === undefined
+    env.OPENCLAW_PERSONA_WORKER_TYPE === undefined &&
+    env.OPENCLAW_PERSONA_ISOLATION === undefined
   ) {
     return undefined;
   }
@@ -42,6 +43,24 @@ export function readPersonaWorker() {
     (dir.mode & 0o777) !== 0o700
   ) {
     throw new Error("Persona workspace must be private (0700) and owned by the service account");
+  }
+  // A managed persona can use its dedicated Linux account as the isolation boundary.
+  // SELinux remains the default and is never silently downgraded from an explicitly configured mode.
+  const isolation = env.OPENCLAW_PERSONA_ISOLATION ?? "selinux";
+  if (isolation !== "selinux" && isolation !== "account") {
+    throw new Error("Invalid persona worker isolation mode");
+  }
+  if (isolation === "account") {
+    if (
+      workerType !== "managed" ||
+      env.OPENCLAW_PERSONA_CONTEXT !== undefined ||
+      env.OPENCLAW_PERSONA_WORKSPACE_CONTEXT !== undefined
+    ) {
+      throw new Error(
+        "Account isolation requires a managed persona without SELinux context settings",
+      );
+    }
+    return { workerType, agentId, workspacePath };
   }
   const context = readFileSync("/proc/self/attr/current", "utf8").replace(/[\0\n]+$/u, "");
   if (
