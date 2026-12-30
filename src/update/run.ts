@@ -486,6 +486,9 @@ export async function prepareUpdate(params: {
               replayedRoot: target.replayedRoot,
               nodeEngine: target.engines?.node,
               ...(target.forkDevVersion ? { forkDevVersion: target.forkDevVersion } : {}),
+              ...(target.forkDevQualification
+                ? { forkDevQualification: target.forkDevQualification }
+                : {}),
             })
           : await preparePackage({
               ...build,

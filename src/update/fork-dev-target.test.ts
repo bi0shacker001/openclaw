@@ -122,6 +122,7 @@ it("discovers and selects exact qualified source instead of the newer unqualifie
         kind: "git",
         version,
         forkDevVersion: version,
+        forkDevQualification: pointer,
         sha: f.qualified,
         engines: { node: ">=24" },
         schemaVersions: { state: 43, agent: 50 },
@@ -197,6 +198,56 @@ it("native Dev discovery compares the running source against the qualified revis
     await expect(
       resolveDevGitUpdate(unavailable, new AbortController().signal),
     ).resolves.toBeNull();
+  } finally {
+    await fs.rm(f.root, { recursive: true, force: true });
+  }
+}, 30_000);
+
+it("resolves the exact older admitted Dev source with a historical metadata pin", async () => {
+  const f = await sourceFixture();
+  try {
+    const head = "d".repeat(40);
+    const pin = { metadataCommit: pointer, sourceCommit: f.qualified };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        Response.json(
+          url.endsWith("/ref/heads/omw/dev-qualified")
+            ? { ref: "refs/heads/omw/dev-qualified", object: { type: "commit", sha: head } }
+            : url.includes("/compare/")
+              ? { status: "ahead", merge_base_commit: { sha: pointer } }
+              : {
+                  sha: pointer,
+                  message: JSON.stringify({
+                    sourceCommit: f.qualified,
+                    sourceVersion,
+                    version,
+                    runNumber: 34,
+                    workflowRunId: 1234,
+                    archiveSha256: "c".repeat(64),
+                  }),
+                },
+        ),
+      ),
+    );
+    await expect(
+      resolveTarget({
+        kind: "git",
+        channel: "dev",
+        checkout: f.checkout,
+        sha: f.qualified,
+        forkDevSource: pin,
+      }),
+    ).resolves.toMatchObject({ sha: f.qualified, version, forkDevQualification: pointer });
+    await expect(
+      resolveTarget({
+        kind: "git",
+        channel: "dev",
+        checkout: f.checkout,
+        sha: f.unqualified,
+        forkDevSource: pin,
+      }),
+    ).rejects.toThrow("latest qualified");
   } finally {
     await fs.rm(f.root, { recursive: true, force: true });
   }

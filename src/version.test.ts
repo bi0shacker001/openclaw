@@ -47,6 +47,7 @@ it.each([
     version: "2026.10.22",
     commit: "a".repeat(40),
     builtAt: "2026-10-22T00:00:00.000Z",
+    forkDevQualification: "b".repeat(40),
   },
 ])("captures the first usable build record: %j", async (record) => {
   const moduleUrl = await versionFixture({
@@ -110,4 +111,20 @@ it("prefers runtime VERSION over package markers and ignores unusable env values
     resolveRuntimeServiceVersion({ OPENCLAW_VERSION, npm_package_version }, fallback);
   expect(resolve("   ", "1.0.0", "fallback")).toBe(VERSION);
   expect(resolve("undefined", "1.0.0-package")).toBe(VERSION);
+});
+
+it("uses the real build-info version and qualification for a Dev checkout whose package remains upstream-named", async () => {
+  const version = "2026.12.24-beta.3.omw.34";
+  const record = {
+    buildId: "qualified-build",
+    version,
+    commit: "a".repeat(40),
+    forkDevQualification: "b".repeat(40),
+  };
+  const moduleUrl = await versionFixture({
+    "package.json": { name: "openclaw", version: "2026.12.24-beta.3" },
+    "build-info.json": record,
+  });
+  expect(resolveBinaryVersion({ moduleUrl })).toBe(version);
+  expect(readBuildProvenanceForModuleUrl(moduleUrl)).toMatchObject(record);
 });

@@ -283,6 +283,83 @@ fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-
     );
   });
 
+  it("uses the native prepared package manager to stamp and pack only a disposable qualified Dev source worktree", async () => {
+    const target = await repository(false, ">=1", false, undefined, undefined, "2026.12.24-beta.3");
+    const git = async (...args: string[]) =>
+      (await exec("git", ["-C", target.checkout, ...args])).stdout.trim();
+    const sourceVersion = "2026.12.24-beta.3";
+    const forkVersion = sourceVersion + ".omw.34";
+    const metadataCommit = "a".repeat(40);
+    const manifestPath = path.join(target.checkout, "package.json");
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    manifest.scripts["build:package"] = "node build.cjs";
+    await fs.writeFile(manifestPath, JSON.stringify(manifest));
+    await fs.writeFile(
+      path.join(target.checkout, "build.cjs"),
+      `
+const fs=require('node:fs');
+fs.mkdirSync('dist',{recursive:true});
+fs.writeFileSync('dist/build-info.json',JSON.stringify({
+  version:JSON.parse(fs.readFileSync('package.json','utf8')).version,
+  commit:process.env.GIT_COMMIT,
+  forkDevQualification:process.env.OPENCLAW_FORK_DEV_QUALIFICATION_SHA,
+  buildId:'fixture-build',
+}));
+`,
+    );
+    await fs.mkdir(path.join(target.checkout, "scripts"));
+    await fs.writeFile(
+      path.join(target.checkout, "scripts", "package-openclaw-for-docker.mjs"),
+      `
+import fs from 'node:fs';import path from 'node:path';
+const args=process.argv.slice(2);
+if (!args.includes('--skip-build') || !args.includes('--allow-unreleased-changelog')) process.exit(2);
+fs.writeFileSync(path.join(args[args.indexOf('--output-dir')+1],args[args.indexOf('--output-name')+1]),"fixture native package");
+`,
+    );
+    await git("config", "user.email", "prepare@example.invalid");
+    await git("config", "user.name", "Prepare Fixture");
+    await git("add", ".");
+    await git("commit", "-m", "Dev package fixture");
+    const sha = await git("rev-parse", "HEAD");
+    await executable(
+      "pnpm",
+      `
+const fs=require('node:fs');const cp=require('node:child_process');const args=process.argv.slice(2);
+if(args[0]==='--version'){console.log('10.0.0');process.exit(0)}
+if(args[0]==='config'&&args[1]==='get'){console.log('undefined');process.exit(0)}
+fs.appendFileSync('steps.txt',args.join(' ')+'\\n');
+if(args[0]==='install'){process.exit(args.join(' ')==='install --frozen-lockfile'?0:9)}
+const pkg=JSON.parse(fs.readFileSync('package.json'));
+const result=args[0]==='exec'?cp.spawnSync(args[1],args.slice(2),{stdio:'inherit'}):cp.spawnSync(pkg.scripts[args[0]],{shell:true,stdio:'inherit'});
+process.exit(result.status??1);
+`,
+    );
+    const staging = path.join(root, "staging");
+    const outcome = await prepareGit({
+      ...target,
+      sha,
+      staging,
+      node,
+      timeoutMs: 30_000,
+      forkDevVersion: forkVersion,
+      forkDevQualification: metadataCommit,
+      buildPackage: true,
+    });
+    expect(outcome, outcome.ok ? undefined : outcome.stderrTail).toMatchObject({
+      ok: true,
+      version: forkVersion,
+      archivePath: path.join(staging, "openclaw.tgz"),
+    });
+    expect(JSON.parse(await fs.readFile(manifestPath, "utf8")).version).toBe(sourceVersion);
+    expect(
+      JSON.parse(await fs.readFile(path.join(staging, "openclaw", "package.json"), "utf8")).version,
+    ).toBe(forkVersion);
+    expect(await fs.readFile(path.join(staging, "openclaw.tgz"), "utf8")).toBe(
+      "fixture native package",
+    );
+  });
+
   it("preserves the bounded build failure diagnostics", async () => {
     const target = await repository(true);
     const staging = path.join(root, "staging");

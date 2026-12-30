@@ -75,8 +75,11 @@ in the matching Gateway persona binding. A legacy persona worker or ordinary
 node cannot satisfy that binding, and a missing or disconnected managed node
 does not move the persona to the Gateway.
 
-The parent Gateway requests its exact packaged release when it attempts to use
-a managed persona. Administrators can also use the existing node update action.
+The parent Gateway requests its exact release when it attempts to use
+a managed persona. A qualified OMW Dev parent supplies its immutable source
+qualification so the node can build the native package locally. Old managed
+nodes first take the marked legacy compatibility bridge, then the exact
+requested version. Administrators can also use the existing node update action.
 Managed nodes do not independently discover channel updates;
 they accept only the explicit matching release and still honor the host's
 update policy, verified package preparation, idle handoff and launcher

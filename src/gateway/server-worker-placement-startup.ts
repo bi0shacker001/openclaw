@@ -18,7 +18,7 @@ import { sessionChanges } from "../sessions/session-row-changes.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
-import { VERSION } from "../version.js";
+import { resolveRuntimeServiceForkDevSourcePin, VERSION } from "../version.js";
 import { createGitHubPublicationRuntime } from "./github-publication-runtime.js";
 import type { NodeWorkerSupervisorTransport } from "./node-registry-private.js";
 import { measureGatewayCloseStep, measureGatewayRestartTrace } from "./restart-trace.js";
@@ -332,7 +332,12 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
             "Managed node update transport is unavailable; no fallback.",
           );
         }
-        await align.call(nodeWorkerSupervisorTransport, { ...request, targetVersion: VERSION });
+        const devSource = resolveRuntimeServiceForkDevSourcePin();
+        await align.call(nodeWorkerSupervisorTransport, {
+          ...request,
+          targetVersion: VERSION,
+          ...(devSource ? { devSource } : {}),
+        });
       },
       dispatch: {
         ensurePlacement: (request) =>

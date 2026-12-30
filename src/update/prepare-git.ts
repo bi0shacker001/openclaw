@@ -4,12 +4,14 @@ import path from "node:path";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveExecutablePathAsync } from "../infra/executable-path.js";
+import { formatForkVersion, parseForkVersion } from "../infra/fork-version.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import {
   irohNativeBinaryName,
   irohNativeBuildInputs,
   isIrohBuildCurrent,
 } from "../infra/iroh-native-build.js";
+import { tryReadJson } from "../infra/json-files.js";
 import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
 import { applyPathPrepend } from "../infra/path-prepend.js";
 import { readServingBuildVersion } from "../infra/update-git-runtime.js";
@@ -26,7 +28,7 @@ import { runsOnBun } from "./preflight.js";
 import { addGitCandidateWorktree } from "./target.js";
 
 export type PrepareResult =
-  | { ok: true; releaseRoot: string; version: string }
+  | { ok: true; releaseRoot: string; version: string; archivePath?: string }
   | { ok: false; reason: string; stderrTail: string };
 
 const IROH_CRATE = "crates/openclaw-iroh-node";
@@ -80,6 +82,8 @@ export async function prepareGit(params: {
   node: string;
   nodeEngine?: string;
   forkDevVersion?: string;
+  forkDevQualification?: string;
+  buildPackage?: boolean;
   env?: NodeJS.ProcessEnv;
   timeoutMs: number;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
@@ -92,7 +96,8 @@ export async function prepareGit(params: {
     OPENCLAW_UPDATE_RESTART_CMD: "",
     sourceRuntimePrepared: "false",
     GIT_COMMIT: params.sha,
-    OPENCLAW_FORK_DEV_VERSION: params.forkDevVersion,
+    OPENCLAW_FORK_DEV_VERSION: params.buildPackage ? undefined : params.forkDevVersion,
+    OPENCLAW_FORK_DEV_QUALIFICATION_SHA: params.forkDevQualification,
   };
   applyPathPrepend(env, [path.dirname(params.node)]);
   let reason = "preflight-node-runtime-incompatible";
@@ -223,7 +228,39 @@ export async function prepareGit(params: {
       "--frozen-lockfile",
       ...(shouldInstallWithoutScriptsOnWindows("pnpm") ? ["--ignore-scripts"] : []),
     );
-    await runPnpm("build", pnpmEnv);
+    if (params.buildPackage) {
+      // This mode is only used for a fresh disposable, exact qualified source worktree.
+      // Stamp its package identity as the existing native CI does; ordinary source
+      // updates never modify the checked-out root manifest.
+      reason = "fork-dev-package-version";
+      if (
+        params.replayedRoot ||
+        !params.forkDevQualification ||
+        !/^[a-f0-9]{40}$/u.test(params.forkDevQualification) ||
+        !params.forkDevVersion
+      ) {
+        throw new Error("Native Dev package build requires an exact qualified source worktree.");
+      }
+      const manifestPath = path.join(releaseRoot, "package.json");
+      const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8")) as Record<
+        string,
+        unknown
+      >;
+      const parsed = parseForkVersion(params.forkDevVersion);
+      if (
+        !parsed ||
+        typeof manifest.version !== "string" ||
+        formatForkVersion(manifest.version, parsed.revision, { legacyBridge: parsed.legacy }) !==
+          params.forkDevVersion
+      ) {
+        throw new Error("Fork Dev package version does not match its source manifest.");
+      }
+      manifest.version = params.forkDevVersion;
+      await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2) + "\n");
+      await runPnpm("build:package", pnpmEnv);
+    } else {
+      await runPnpm("build", pnpmEnv);
+    }
     if (iroh) {
       reason = IROH_BUILD_STEP + "-failed";
       const destination = path.join(releaseRoot, IROH_CRATE, binary);
@@ -261,6 +298,43 @@ export async function prepareGit(params: {
     }
     if (!version) {
       throw new Error("Prepared release has no package version.");
+    }
+    if (params.forkDevQualification) {
+      const info = (await tryReadJson(path.join(releaseRoot, "dist", "build-info.json"))) as {
+        commit?: string;
+        forkDevQualification?: string;
+      } | null;
+      if (
+        info?.commit !== params.sha ||
+        info.forkDevQualification !== params.forkDevQualification
+      ) {
+        throw new Error("Prepared source build does not match the immutable Dev qualification.");
+      }
+    }
+    if (params.buildPackage) {
+      const archivePath = path.join(params.staging, "openclaw.tgz");
+      await run(
+        "package:archive",
+        [
+          "pnpm",
+          "exec",
+          "node",
+          "scripts/package-openclaw-for-docker.mjs",
+          "--skip-build",
+          "--allow-unreleased-changelog",
+          "--output-dir",
+          params.staging,
+          "--output-name",
+          "openclaw.tgz",
+        ],
+        releaseRoot,
+        pnpmEnv,
+      );
+      const archive = await fs.stat(archivePath);
+      if (!archive.isFile() || archive.size === 0) {
+        throw new Error("Native Dev package build produced no archive.");
+      }
+      return { ok: true, releaseRoot, version, archivePath };
     }
     return { ok: true, releaseRoot, version };
   } catch (error) {

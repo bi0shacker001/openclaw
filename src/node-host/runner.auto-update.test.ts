@@ -381,6 +381,41 @@ describe("node runner auto-update handoff", () => {
     updateMocks.discover.mockReset().mockResolvedValue({ version: "9999.1.0" });
   });
 
+  it("rejects a qualified Dev source pin on an ordinary node before any update request", async () => {
+    mocks.nodeHostCommands = ["node.update.v1"];
+    updateMocks.discover.mockResolvedValue({ version: VERSION });
+    await withRunningNodeHost({}, async ({ client }) => {
+      receiveHello(undefined, 1);
+      await expectCalls(updateMocks.discover);
+      mocks.capturedGatewayClientOptions[0]?.onEvent?.({
+        type: "event",
+        event: "node.invoke.request",
+        payload: {
+          id: "dev-pin",
+          nodeId: "device-test",
+          command: "node.update.v1",
+          paramsJSON: JSON.stringify({
+            targetVersion: "2026.12.24-beta.3.omw.34",
+            devSource: { metadataCommit: "a".repeat(40), sourceCommit: "b".repeat(40) },
+          }),
+        },
+      });
+      await vi.waitFor(() =>
+        expect(client.request).toHaveBeenCalledWith("node.invoke.result", {
+          id: "dev-pin",
+          nodeId: "device-test",
+          ok: false,
+          error: {
+            code: "INVALID_REQUEST",
+            message: "A fork Dev source pin requires an exact managed node update.",
+          },
+        }),
+      );
+      expect(updateMocks.prepare).not.toHaveBeenCalled();
+    });
+    updateMocks.discover.mockReset().mockResolvedValue({ version: "9999.1.0" });
+  });
+
   it("refuses an update request that its command list leaves out", async () => {
     mocks.useFakeRuntime = false;
     mocks.configureNodeHost.mockResolvedValueOnce({

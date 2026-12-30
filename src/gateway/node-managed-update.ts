@@ -2,6 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import type { NodeUpdateStatus } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { RequiredWorkerProfileError } from "../config/required-worker-profile-error.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import type { ForkDevSourcePin } from "../infra/fork-dev.js";
+import { parseForkVersion } from "../infra/fork-version.js";
+import { compareOpenClawReleaseVersions } from "../infra/semver.js";
+import { AUTO_UPDATE_STEP_TIMEOUT_MS } from "../infra/update-run-timeouts.js";
 import type { NodeInvokeResult } from "./node-invoke.types.js";
 import type { NodeWorkerSupervisorNodeProof } from "./node-runner-inventory-runtime.js";
 
@@ -11,6 +15,7 @@ export type ManagedNodeVersionRequest = {
   nodeId: string;
   persona: { agentId: string; workspacePath: string };
   targetVersion: string;
+  devSource?: ForkDevSourcePin;
   signal?: AbortSignal;
   /** The caller's current dispatch authority; asserted before the update request and after reconnect. */
   assertCurrent: () => void;
@@ -21,11 +26,13 @@ type ManagedNodeVersionDeps = {
   getProof: (nodeId: string) => Promise<NodeWorkerSupervisorNodeProof | undefined>;
   readVersion: (nodeId: string, connId: string) => string | undefined;
   canRequestUpdate: (nodeId: string) => boolean;
+  resolveCompatibilityBridge?: (signal?: AbortSignal) => Promise<string>;
   requestUpdate: (request: {
     nodeId: string;
     connId: string;
     pairingGeneration: string;
     targetVersion: string;
+    devSource?: ForkDevSourcePin;
     isDispatchAuthorized: () => boolean;
   }) => Promise<NodeInvokeResult>;
   readStatus: (nodeId: string) => NodeUpdateStatus | undefined;
@@ -86,7 +93,11 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
     request: ManagedNodeVersionRequest,
     requestId: string,
   ): Promise<void> => {
-    const timeoutMs = request.timeoutMs ?? MANAGED_NODE_UPDATE_TIMEOUT_MS;
+    const timeoutMs =
+      request.timeoutMs ??
+      (request.devSource
+        ? 2 * AUTO_UPDATE_STEP_TIMEOUT_MS + MANAGED_NODE_UPDATE_TIMEOUT_MS
+        : MANAGED_NODE_UPDATE_TIMEOUT_MS);
     const deadline = AbortSignal.timeout(timeoutMs);
     let wake!: () => void;
     let changed = new Promise<void>((resolve) => (wake = resolve));
@@ -145,7 +156,7 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
     }
   };
 
-  const runAttempt = async (
+  const runSingleUpdate = async (
     proof: NodeWorkerSupervisorNodeProof,
     request: ManagedNodeVersionRequest,
   ): Promise<void> => {
@@ -159,6 +170,7 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
       connId: proof.connId,
       pairingGeneration: proof.pairingGeneration,
       targetVersion: request.targetVersion,
+      ...(request.devSource ? { devSource: request.devSource } : {}),
       isDispatchAuthorized: () => {
         try {
           request.signal?.throwIfAborted();
@@ -183,19 +195,65 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
     await waitForUpdate(proof, request, requestId);
   };
 
+  const runAttempt = async (
+    proof: NodeWorkerSupervisorNodeProof,
+    request: ManagedNodeVersionRequest,
+  ): Promise<void> => {
+    // Old managed nodes cannot parse the new full upstream beta name. Do the one
+    // native legacy bridge first on use, under this same coalesced parent request.
+    // Never update idle nodes or let a disconnected/replaced pairing continue.
+    const currentVersion = deps.readVersion(proof.nodeId, proof.connId);
+    const currentFork = currentVersion ? parseForkVersion(currentVersion) : null;
+    const targetFork = parseForkVersion(request.targetVersion);
+    let live = proof;
+    if (currentFork?.legacy && targetFork && !targetFork.legacy) {
+      if (!deps.resolveCompatibilityBridge) {
+        throw new RequiredWorkerProfileError(
+          "Managed node compatibility bridge is unavailable; no fallback.",
+        );
+      }
+      const bridge = await deps.resolveCompatibilityBridge(request.signal);
+      request.signal?.throwIfAborted();
+      request.assertCurrent();
+      if ((compareOpenClawReleaseVersions(currentFork.version, bridge) ?? 0) < 0) {
+        await runSingleUpdate(proof, {
+          ...request,
+          targetVersion: bridge,
+          devSource: undefined,
+          timeoutMs: request.timeoutMs ?? MANAGED_NODE_UPDATE_TIMEOUT_MS,
+        });
+        request.signal?.throwIfAborted();
+        request.assertCurrent();
+        const updated = await deps.getProof(request.nodeId);
+        request.assertCurrent();
+        if (
+          !updated ||
+          !isExactManagedNode(updated, request) ||
+          !isSameAuthority(proof, updated) ||
+          deps.readVersion(updated.nodeId, updated.connId) !== bridge
+        ) {
+          throw new RequiredWorkerProfileError(
+            "Managed node compatibility bridge did not retain the exact paired persona; no fallback.",
+          );
+        }
+        live = updated;
+      }
+    }
+    await runSingleUpdate(live, request);
+  };
+
   return async function alignManagedNodeVersion(request: ManagedNodeVersionRequest): Promise<void> {
     request.signal?.throwIfAborted();
     request.assertCurrent();
-    const current = await racePromiseWithAbortSignal(
-      deps.getProof(request.nodeId),
-      request.signal,
-    );
+    const current = await racePromiseWithAbortSignal(deps.getProof(request.nodeId), request.signal);
     request.assertCurrent();
     const key = JSON.stringify([
       request.nodeId,
       request.persona.agentId,
       request.persona.workspacePath,
       request.targetVersion,
+      request.devSource?.metadataCommit,
+      request.devSource?.sourceCommit,
     ]);
     // An in-flight update for this exact persona and target is joined before any version or
     // proof requirement: the node is legitimately offline or on the new version until it settles.

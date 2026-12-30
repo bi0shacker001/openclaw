@@ -72,6 +72,7 @@ export type BuildProvenance = {
   commit?: string;
   builtAt?: string;
   buildInfoPath?: string;
+  forkDevQualification?: string;
 };
 
 export function readBuildProvenanceForModuleUrl(moduleUrl: string): BuildProvenance | null {
@@ -84,7 +85,7 @@ export function readBuildProvenanceForModuleUrl(moduleUrl: string): BuildProvena
         const buildId = normalizeOptionalString(parsed.buildId);
         if (buildId && buildId.length <= 96) {
           const provenance: BuildProvenance = { buildId };
-          for (const field of ["version", "commit", "builtAt"] as const) {
+          for (const field of ["version", "commit", "builtAt", "forkDevQualification"] as const) {
             const value = normalizeOptionalString(parsed[field]);
             if (value) {
               provenance[field] = value;
@@ -168,6 +169,22 @@ export function resolveRuntimeServiceBuildId(): string | null {
 
 export function resolveRuntimeServiceBuildProvenance(): BuildProvenance | null {
   return RUNTIME_SERVICE_BUILD;
+}
+
+/** Public immutable source provenance for parent-directed Dev node preparation. */
+export function resolveRuntimeServiceForkDevSourcePin(): {
+  metadataCommit: string;
+  sourceCommit: string;
+} | null {
+  const metadataCommit = RUNTIME_SERVICE_BUILD?.forkDevQualification;
+  const sourceCommit = RUNTIME_SERVICE_BUILD?.commit;
+  return metadataCommit &&
+    /^[a-f0-9]{40}$/u.test(metadataCommit) &&
+    sourceCommit &&
+    /^[a-f0-9]{40}$/u.test(sourceCommit) &&
+    RUNTIME_SERVICE_BUILD?.version === VERSION
+    ? { metadataCommit, sourceCommit }
+    : null;
 }
 
 export function resolveRuntimeServiceCommit(): string | null {

@@ -6,6 +6,7 @@ import type { NodeUpdateStatus } from "../../packages/gateway-protocol/src/schem
 import { runWithSessionSourceScope } from "../config/sessions/session-source-authority.js";
 import { compareOpenClawVersions } from "../config/version.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { readForkCompatibilityBridge } from "../infra/fork-release.js";
 import {
   isPrivateNodeInvokeCommand,
   NODE_UPDATE_COMMAND,
@@ -27,12 +28,12 @@ import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolut
 import { sameWorkerProtocolFeatures } from "../worker/worker-build-identity.js";
 import { NODE_WORKSPACE_GIT_INSPECTION_COMMAND } from "../worker/workspace-git-policy.js";
 import { openOwnedGatewayNodeDuplex } from "./node-duplex-invoke.js";
+import { prepareNodeInvokeRequest, serializeNodeEvent } from "./node-invoke-request.js";
+import type { NodeInvokeParams, NodeInvokeResult } from "./node-invoke.types.js";
 import {
   createManagedNodeVersionAligner,
   type ManagedNodeVersionRequest,
 } from "./node-managed-update.js";
-import { prepareNodeInvokeRequest, serializeNodeEvent } from "./node-invoke-request.js";
-import type { NodeInvokeParams, NodeInvokeResult } from "./node-invoke.types.js";
 import type { NodePairingLeaseResolution } from "./node-registry-pairing.js";
 import { NODE_INVOKE_PAIRING_CHANGED_ABORT } from "./node-registry-private-token.js";
 import type { NodeInvokeStreamController, PendingInvoke } from "./node-registry.invoke-stream.js";
@@ -501,13 +502,21 @@ export function registerNodeRegistryPrivateRuntime(
           const node = context.getNode(nodeId);
           return Boolean(node && canRequestNodeUpdate(nodeRegistry, node));
         },
-        requestUpdate: ({ nodeId, connId, pairingGeneration, targetVersion, isDispatchAuthorized }) =>
+        resolveCompatibilityBridge: readForkCompatibilityBridge,
+        requestUpdate: ({
+          nodeId,
+          connId,
+          pairingGeneration,
+          targetVersion,
+          devSource,
+          isDispatchAuthorized,
+        }) =>
           invokeNodeUpdate(nodeRegistry, {
             nodeId,
             expectedConnId: connId,
             expectedPairingGeneration: pairingGeneration,
             isDispatchAuthorized,
-            params: { targetVersion },
+            params: { targetVersion, ...(devSource ? { devSource } : {}) },
             timeoutMs: 30_000,
           }),
         readStatus: (nodeId) => state.updateStatusByNode.get(nodeId),

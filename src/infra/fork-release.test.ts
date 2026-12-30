@@ -1,5 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { forkRelease, isForkVersion, verifyForkArchive } from "./fork-release.js";
+import {
+  forkRelease,
+  isForkVersion,
+  readForkCompatibilityBridge,
+  verifyForkArchive,
+} from "./fork-release.js";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -72,4 +77,72 @@ it("pins a modern fork release to its exact feed entry", async () => {
   vi.stubGlobal("fetch", fetch);
   expect(await forkRelease(modern)).toMatchObject({ version: modern, url: modernUrl });
   expect(fetch.mock.calls[0][0]).toMatch(/releases\/tags\/v2026\.12\.24-beta\.3\.omw\.32$/u);
+});
+
+it("finds the actual marked regular legacy bridge even when a modern release is newer", async () => {
+  const bridge = "2026.12.24-omw.33";
+  const record = (tag: string, draft: boolean, body: string) => ({
+    tag_name: "v" + tag,
+    draft,
+    prerelease: false,
+    body,
+    assets: [
+      {
+        name: "openclaw.tgz",
+        browser_download_url:
+          "https://github.com/bi0shacker001/openclaw/releases/download/v" + tag + "/openclaw.tgz",
+        digest: "sha256:" + "a".repeat(64),
+      },
+    ],
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json([
+        record("2026.12.24-beta.3.omw.34", false, ""),
+        record("2026.12.24-omw.35", true, "OMW updater compatibility bridge."),
+        record(bridge, false, "OMW updater compatibility bridge."),
+      ]),
+    ),
+  );
+  await expect(readForkCompatibilityBridge()).resolves.toBe(bridge);
+});
+
+it("finds the original compatibility bridge after many newer releases", async () => {
+  const bridge = "2026.12.24-omw.33";
+  const fetch = vi.fn(async (url: string) =>
+    Response.json(
+      url.endsWith("page=1")
+        ? Array.from({ length: 100 }, (_, i) => ({
+            tag_name: `v2026.12.24-beta.3.omw.${i + 34}`,
+            draft: false,
+            prerelease: true,
+            body: "",
+          }))
+        : [
+            {
+              tag_name: "v" + bridge,
+              draft: false,
+              prerelease: false,
+              body: "OMW updater compatibility bridge.",
+              assets: [
+                {
+                  name: "openclaw.tgz",
+                  browser_download_url:
+                    "https://github.com/bi0shacker001/openclaw/releases/download/v" +
+                    bridge +
+                    "/openclaw.tgz",
+                  digest: "sha256:" + "a".repeat(64),
+                },
+              ],
+            },
+          ],
+    ),
+  );
+  vi.stubGlobal("fetch", fetch);
+  await expect(readForkCompatibilityBridge()).resolves.toBe(bridge);
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+    "https://api.github.com/repos/bi0shacker001/openclaw/releases?per_page=100&page=1",
+    "https://api.github.com/repos/bi0shacker001/openclaw/releases?per_page=100&page=2",
+  ]);
 });
