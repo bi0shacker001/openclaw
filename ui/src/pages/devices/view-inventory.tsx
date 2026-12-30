@@ -504,7 +504,8 @@ function InventoryEntry(props: {
               when={
                 props.entry.node?.connected &&
                 props.entry.node.roleConversionSupported &&
-                conversionStatus()?.phase !== "restarting"
+                conversionStatus()?.phase !== "restarting" &&
+                !updating()
               }
             >
               <Show
