@@ -180,6 +180,52 @@ function readPackage(packageRoot) {
   return manifest;
 }
 
+const FORK_SOURCE_SHA = /^[a-f0-9]{40}$/u;
+function parseForkSourceTransition(value) {
+  if (value === null) return null;
+  if (
+    !value ||
+    typeof value !== "object" ||
+    Object.keys(value).length !== 2 ||
+    typeof value.metadataCommit !== "string" ||
+    typeof value.sourceCommit !== "string" ||
+    !FORK_SOURCE_SHA.test(value.metadataCommit) ||
+    !FORK_SOURCE_SHA.test(value.sourceCommit)
+  ) {
+    throw new Error("The node runtime source transition is invalid.");
+  }
+  return { metadataCommit: value.metadataCommit, sourceCommit: value.sourceCommit };
+}
+
+function readForkRuntimeSource(runtime) {
+  const info = JSON.parse(
+    readFileSync(path.join(runtime.packageRoot, "dist", "build-info.json"), "utf8"),
+  );
+  if (
+    info?.version !== runtime.manifest.version ||
+    typeof info?.commit !== "string" ||
+    !FORK_SOURCE_SHA.test(info.commit) ||
+    (info.forkDevQualification !== undefined &&
+      (typeof info.forkDevQualification !== "string" ||
+        !FORK_SOURCE_SHA.test(info.forkDevQualification)))
+  ) {
+    throw new Error("The existing node runtime has no exact fork build source identity.");
+  }
+  return {
+    commit: info.commit,
+    devSource:
+      info.forkDevQualification === undefined
+        ? null
+        : { metadataCommit: info.forkDevQualification, sourceCommit: info.commit },
+  };
+}
+
+function sameForkSource(a, b) {
+  return a === null
+    ? b === null
+    : b !== null && a.metadataCommit === b.metadataCommit && a.sourceCommit === b.sourceCommit;
+}
+
 function resolveManagedRuntime(runtimeRoot, runtimeDirectory, expectedVersion) {
   const releases = realpathSync(path.join(runtimeDirectory, "releases"));
   const resolved = realpathSync(runtimeRoot);
@@ -480,6 +526,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
   const {
     resolveNodeHostLauncherStateDir,
     compareOpenClawReleaseVersions,
+    isForkVersion,
     resolveOpenClawStateSqlitePath,
     watchNodeHostParentStdin,
     holdPackageReleaseLease,
@@ -506,11 +553,35 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
   const runtimeDirectory = path.join(stateDir, "node-runtime");
   const currentPath = path.join(runtimeDirectory, "current");
   let active = { entryPath, packageRoot, manifest: readPackage(packageRoot) };
-  const assertCurrentVersionAdvances = (next) => {
-    if (compareVersions(next.manifest.version, active.manifest.version) <= 0) {
+  const assertCurrentVersionAdvances = (next, sourceTransition) => {
+    const order = compareVersions(next.manifest.version, active.manifest.version);
+    if (order < 0 || (order === 0 && sourceTransition === undefined)) {
       throw new Error("The selected node runtime must be newer than the running version.");
     }
     const current = resolveCurrentRuntime(runtimeDirectory);
+    if (
+      order > 0 &&
+      sourceTransition !== undefined &&
+      !sameForkSource(readForkRuntimeSource(next).devSource, sourceTransition)
+    ) {
+      throw new Error("The selected node runtime does not match the requested fork build source.");
+    }
+    if (order === 0) {
+      const before = readForkRuntimeSource(active);
+      const after = readForkRuntimeSource(next);
+      if (
+        !isForkVersion(active.manifest.version) ||
+        sameForkSource(before.devSource, after.devSource) ||
+        !sameForkSource(after.devSource, sourceTransition) ||
+        (current &&
+          compareVersions(current.manifest.version, active.manifest.version) === 0 &&
+          realpathSync(current.packageRoot) !== realpathSync(active.packageRoot))
+      ) {
+        throw new Error(
+          "The same-version node runtime source transition does not match the exact current and requested fork build.",
+        );
+      }
+    }
     if (
       current &&
       compareVersions(current.manifest.version, active.manifest.version) > 0 &&
@@ -608,7 +679,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
             pending.manifest.version,
           );
           assertCompatibleSchemas(active.manifest, next.manifest);
-          assertCurrentVersionAdvances(next);
+          assertCurrentVersionAdvances(next, pending.sourceTransition);
           candidate = next;
         } catch (error) {
           process.stderr.write(
@@ -649,6 +720,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
           env: {
             ...(roleCandidate ? applyManagedNodeRole(childEnv, roleCandidate.role) : childEnv),
             OPENCLAW_NODE_ROLE_CONVERSION_V1: "1",
+            OPENCLAW_NODE_SOURCE_TRANSITION_V1: "1",
           },
           stdio: ["inherit", "inherit", "inherit", pipeTransport ? "pipe" : "ipc"],
         });
@@ -833,9 +905,21 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
               message.version,
             );
             assertCompatibleSchemas(active.manifest, next.manifest);
-            assertCurrentVersionAdvances(next);
-            pending = next;
-            requestedUpdate = requestId && { requestId, version: next.manifest.version };
+            let sourceTransition;
+            if (message.devSource !== undefined) {
+              if (!requestId)
+                throw new Error(
+                  "A node runtime source transition requires an explicit update request.",
+                );
+              sourceTransition = parseForkSourceTransition(message.devSource);
+            }
+            assertCurrentVersionAdvances(next, sourceTransition);
+            pending = { ...next, sourceTransition };
+            requestedUpdate = requestId && {
+              requestId,
+              version: next.manifest.version,
+              ...(sourceTransition !== undefined ? { devSource: sourceTransition } : {}),
+            };
             releaseActivation = claimed;
             lastAcceptedRestartAt = performance.now();
             messages.send({ type: "openclaw.node.restart-result", ok: true }, () => {});

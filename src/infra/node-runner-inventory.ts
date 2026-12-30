@@ -101,6 +101,14 @@ const WorkerHost = z
         agentId: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
         workspacePath: z.string().min(2).max(4096),
       }).optional(),
+      // Null is a reported ordinary package build; absent means unknown.
+      forkDevSource: workerProtocolObject({
+        metadataCommit: z.string().regex(/^[a-f0-9]{40}$/u),
+        sourceCommit: z.string().regex(/^[a-f0-9]{40}$/u),
+      })
+        .nullable()
+        .optional(),
+      forkSourceTransition: z.literal(true).optional(),
       capacity: CapacitySnapshot,
       bundlePrewarm: z.literal(WORKER_BUNDLE_PREWARM_VERSION).optional(),
       bundleRetention: z.literal(NODE_WORKER_BUNDLE_RETENTION_VERSION).optional(),
@@ -127,6 +135,7 @@ const WorkerHost = z
       sandboxExecIsolation: z.enum(["filesystem", "container", "windows"]).optional(),
     }).refine(
       (host) =>
+        (host.forkSourceTransition === undefined || host.forkDevSource !== undefined) &&
         (host.bundleStatus === undefined || host.bundleRetention !== undefined) &&
         (host.capacity.reclaimableIdle === undefined || host.idleRetention === true) &&
         (host.sandboxExec === undefined || host.sandboxExecIsolation === undefined),

@@ -1,8 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { NODE_UPDATE_COMMAND } from "../../infra/node-commands.js";
-import { VERSION } from "../../version.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../infra/node-runner-inventory.js";
+import { VERSION } from "../../version.js";
 import {
   getNodeWorkerSupervisorTransport,
   readNodeUpdateStatus,
@@ -13,6 +13,21 @@ import { NodeEventHarness } from "./nodes.event.test-support.js";
 import { expectNodeFailure, invokeNodeRequest } from "./nodes.invoke.test-support.js";
 import { nodePairingHandlers } from "./nodes.pairing.js";
 import type { GatewayClient } from "./types.js";
+
+const sourceFixture = vi.hoisted(() => ({
+  version: undefined as string | undefined,
+  pin: null as { metadataCommit: string; sourceCommit: string } | null,
+}));
+vi.mock("../../version.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../version.js")>();
+  return {
+    ...actual,
+    get VERSION() {
+      return sourceFixture.version ?? actual.VERSION;
+    },
+    resolveRuntimeServiceForkDevSourcePin: () => sourceFixture.pin,
+  };
+});
 
 const requestUpdate = (h: NodeEventHarness, client: GatewayClient | null = null) =>
   invokeNodeRequest(nodePairingHandlers["node.update"]!, h.context, client, "node.update", {
@@ -169,6 +184,10 @@ function publishManagedInventory(
   h: NodeEventHarness,
   connId: string,
   workerType: "managed" | "persona" = "managed",
+  source?: {
+    forkDevSource: null | { metadataCommit: string; sourceCommit: string };
+    forkSourceTransition: true;
+  },
 ) {
   expect(
     updateNodeRunnerInventory({
@@ -181,6 +200,7 @@ function publishManagedInventory(
           enabled: true,
           capacity: { total: 1, available: 1 },
           persona: { workerType, ...managedPersona },
+          ...source,
         },
       },
     }),
@@ -268,4 +288,65 @@ it("keeps ordinary node version settlement compatible with a newer release", asy
   const update = await startUpdate(h);
   connect(h, "newer", "2999.1.1");
   expect(status(h)).toEqual({ ...update, phase: "done" });
+});
+
+it("passes the exact qualified Dev source to a bound managed node from Devices, without declaring success on version alone", async () => {
+  const pin = { metadataCommit: "a".repeat(40), sourceCommit: "b".repeat(40) };
+  sourceFixture.version = "2026.12.24-beta.3.omw.42";
+  sourceFixture.pin = pin;
+  try {
+    const h = new NodeEventHarness();
+    const config = {
+      cloudWorkers: {
+        requiredAgentDevices: {
+          example: {
+            workerType: "managed" as const,
+            deviceId: "node-1",
+            profileId: "example",
+            workspacePath: managedPersona.workspacePath,
+          },
+        },
+      },
+    };
+    h.context.getRuntimeConfig = () => config;
+    h.nodeRegistry.refreshRuntimePolicy(config);
+    const client = connect(h, "old", VERSION);
+    publishManagedInventory(h, "old", "managed", {
+      forkDevSource: null,
+      forkSourceTransition: true,
+    });
+    const pending = requestUpdate(h);
+    await vi.waitFor(() => expect(updateRequests(client)).toHaveLength(1));
+    const [invoke] = updateRequests(client);
+    expect(JSON.parse(invoke.paramsJSON)).toEqual({ targetVersion: VERSION, devSource: pin });
+    const requestId = "dev-request";
+    h.nodeRegistry.handleInvokeResult({
+      id: invoke.id,
+      nodeId: "node-1",
+      connId: "old",
+      ok: true,
+      payloadJSON: JSON.stringify({ requestId }),
+    });
+    expect(await pending).toHaveBeenCalledWith(true, { nodeId: "node-1", requestId }, undefined);
+    await h.send(
+      client,
+      { requestId, phase: "restarting", targetVersion: VERSION, devSource: pin },
+      "node.update.status",
+    );
+    const next = connect(h, "new", VERSION);
+    expect(status(h)).toMatchObject({ phase: "restarting", devSource: pin });
+    publishManagedInventory(h, "new", "managed", {
+      forkDevSource: pin,
+      forkSourceTransition: true,
+    });
+    await h.send(
+      next,
+      { requestId, phase: "done", targetVersion: VERSION, devSource: pin },
+      "node.update.status",
+    );
+    expect(status(h)).toMatchObject({ phase: "done", devSource: pin });
+  } finally {
+    sourceFixture.version = undefined;
+    sourceFixture.pin = null;
+  }
 });

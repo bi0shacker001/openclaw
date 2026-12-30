@@ -823,3 +823,76 @@ process.exit(0);
     }
   });
 });
+
+describe("qualified fork source transitions", () => {
+  it.each([
+    ["package to Dev", false, true, false],
+    ["Dev to package", true, false, false],
+    ["wrong commit", false, true, true],
+  ] as const)("%s", async (_label, fromDev, toDev, wrongCommit) => {
+    const version = "2026.12.24-beta.3.omw.42";
+    const pin = { metadataCommit: "a".repeat(40), sourceCommit: "b".repeat(40) };
+    const f = await fixture();
+    const previous = await f.release(
+      `
+      await ready();
+      try {
+        await requestNodeHostLauncherRestart({
+          runtimeRoot: process.env.TEST_RUNTIME_ROOT, version,
+          requestId: "source-update", devSource: JSON.parse(process.env.TEST_DEV_SOURCE),
+        });
+        report({ok:true}); process.exit(0);
+      } catch (error) {
+        report({ok:false,error:error.message}); process.exit(2);
+      }
+    `,
+      version,
+    );
+    const prefix = path.join(f.runtimeDirectory, "releases", "source-candidate");
+    const candidate = {
+      prefix,
+      packageRoot: path.join(prefix, "lib", "node_modules", "openclaw"),
+      version,
+    };
+    await writePackage(
+      candidate.packageRoot,
+      version,
+      `
+      const outcome = new Promise(resolve => onNodeHostLauncherUpdateOutcome(resolve));
+      const keepAlive = setInterval(() => {}, 1000);
+      await ready();
+      report({outcome:await outcome});
+      clearInterval(keepAlive); process.exit(0);
+    `,
+    );
+    for (const [pkg, dev, commit] of [
+      [previous, fromDev, fromDev ? pin.sourceCommit : "d".repeat(40)],
+      [candidate, toDev, wrongCommit ? "c".repeat(40) : toDev ? pin.sourceCommit : "d".repeat(40)],
+    ] as const) {
+      await fs.writeFile(
+        path.join(pkg.packageRoot, "dist", "build-info.json"),
+        JSON.stringify({
+          version,
+          commit,
+          ...(dev ? { forkDevQualification: pin.metadataCommit } : {}),
+        }),
+      );
+    }
+    await f.select(previous.prefix);
+    const target = toDev ? pin : null;
+    const result = await completed(
+      f.update(candidate, { TEST_DEV_SOURCE: JSON.stringify(target) }),
+      wrongCommit ? 2 : 0,
+    );
+    if (wrongCommit) {
+      expect(jsonLines(result.stdout)).toEqual([expect.objectContaining({ ok: false })]);
+      await expectSelection(f.current, previous.prefix);
+    } else {
+      expect(jsonLines(result.stdout)).toEqual([
+        { ok: true },
+        { outcome: { version, requestId: "source-update", devSource: target } },
+      ]);
+      await expectSelection(f.current, candidate.prefix);
+    }
+  });
+});

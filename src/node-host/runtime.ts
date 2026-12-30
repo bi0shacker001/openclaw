@@ -35,6 +35,7 @@ import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
 import {
   isNodeHostLauncherChild,
   supportsNodeHostLauncherRoleConversion,
+  supportsNodeHostLauncherSourceTransition,
 } from "./launcher-client.js";
 import { listEnabledNodeHostMcpServers } from "./mcp-server-config.js";
 import { startNodeHostMcpManager, type NodeHostMcpManager } from "./mcp.js";
@@ -303,7 +304,7 @@ export async function prepareNodeHostRuntime(params?: {
     !params?.ephemeral && process.platform === "linux" && (process.getuid?.() ?? 0) > 0;
   const launcherRefresh =
     localRoleEligible &&
-    !supportsNodeHostLauncherRoleConversion() &&
+    (!supportsNodeHostLauncherRoleConversion() || !supportsNodeHostLauncherSourceTransition()) &&
     isNodeHostLauncherChild() &&
     (await (await import("./managed-node-launcher-refresh.js")).canRefreshOwnedNodeLauncher());
   const roleConversion =

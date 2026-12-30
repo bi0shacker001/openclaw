@@ -15,7 +15,7 @@ export type ManagedNodeVersionRequest = {
   nodeId: string;
   persona: { agentId: string; workspacePath: string };
   targetVersion: string;
-  devSource?: ForkDevSourcePin;
+  devSource?: ForkDevSourcePin | null;
   signal?: AbortSignal;
   /** The caller's current dispatch authority; asserted before the update request and after reconnect. */
   assertCurrent: () => void;
@@ -32,7 +32,7 @@ type ManagedNodeVersionDeps = {
     connId: string;
     pairingGeneration: string;
     targetVersion: string;
-    devSource?: ForkDevSourcePin;
+    devSource?: ForkDevSourcePin | null;
     isDispatchAuthorized: () => boolean;
   }) => Promise<NodeInvokeResult>;
   readStatus: (nodeId: string) => NodeUpdateStatus | undefined;
@@ -64,6 +64,16 @@ function isSameAuthority(
   );
 }
 
+function matchesRequestedSource(
+  proof: NodeWorkerSupervisorNodeProof,
+  request: ManagedNodeVersionRequest,
+): boolean {
+  return (
+    request.devSource === undefined ||
+    isDeepStrictEqual(proof.workerHost.forkDevSource, request.devSource)
+  );
+}
+
 function parseRequestId(payloadJSON: string | null | undefined): string | undefined {
   try {
     const parsed: unknown = JSON.parse(payloadJSON ?? "");
@@ -92,6 +102,7 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
     proof: NodeWorkerSupervisorNodeProof,
     request: ManagedNodeVersionRequest,
     requestId: string,
+    requiresSourceReceipt: boolean,
   ): Promise<void> => {
     const timeoutMs =
       request.timeoutMs ??
@@ -137,6 +148,16 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
                 `Managed node reported completion for ${mine.targetVersion ?? "an unknown target version"} instead of ${request.targetVersion}; no fallback.`,
               );
             }
+            if (requiresSourceReceipt && !isDeepStrictEqual(mine.devSource, request.devSource)) {
+              throw new RequiredWorkerProfileError(
+                "Managed node reported completion for a different qualified source; no fallback.",
+              );
+            }
+            if (!matchesRequestedSource(live, request)) {
+              throw new RequiredWorkerProfileError(
+                "Managed node reconnected without the requested qualified build source; no fallback.",
+              );
+            }
             if (version !== request.targetVersion) {
               throw new RequiredWorkerProfileError(
                 `Managed node reconnected on ${version ?? "an unknown version"} instead of ${request.targetVersion}; no fallback.`,
@@ -165,12 +186,16 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
         `Managed node ${proof.nodeId} is not on ${request.targetVersion} and cannot update itself from here; update it by hand. No fallback.`,
       );
     }
+    const requiresSourceReceipt =
+      request.devSource !== undefined &&
+      (request.devSource !== null ||
+        deps.readVersion(proof.nodeId, proof.connId) === request.targetVersion);
     const result = await deps.requestUpdate({
       nodeId: proof.nodeId,
       connId: proof.connId,
       pairingGeneration: proof.pairingGeneration,
       targetVersion: request.targetVersion,
-      ...(request.devSource ? { devSource: request.devSource } : {}),
+      ...(requiresSourceReceipt ? { devSource: request.devSource } : {}),
       isDispatchAuthorized: () => {
         try {
           request.signal?.throwIfAborted();
@@ -192,7 +217,7 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
         "Managed node accepted the update without a request ID; no fallback.",
       );
     }
-    await waitForUpdate(proof, request, requestId);
+    await waitForUpdate(proof, request, requestId, requiresSourceReceipt);
   };
 
   const runAttempt = async (
@@ -284,7 +309,19 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
         );
       }
       if (deps.readVersion(current.nodeId, current.connId) === request.targetVersion) {
-        return;
+        if (
+          matchesRequestedSource(current, request) ||
+          (request.devSource === null && current.workerHost.forkDevSource === undefined)
+        )
+          return;
+        if (
+          current.workerHost.forkDevSource === undefined ||
+          current.workerHost.forkSourceTransition !== true
+        ) {
+          throw new RequiredWorkerProfileError(
+            "This managed node launcher cannot report its qualified build source. Refresh its native launcher from Devices before changing source at the same version.",
+          );
+        }
       }
       const started = { proof: current, promise: runAttempt(current, request) };
       attempt = started;
@@ -305,7 +342,8 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
       !live ||
       !isExactManagedNode(live, request) ||
       !isSameAuthority(original, live) ||
-      deps.readVersion(live.nodeId, live.connId) !== request.targetVersion
+      deps.readVersion(live.nodeId, live.connId) !== request.targetVersion ||
+      !matchesRequestedSource(live, request)
     ) {
       throw new RequiredWorkerProfileError(
         "Managed node is no longer the exact updated pairing and persona; no fallback.",

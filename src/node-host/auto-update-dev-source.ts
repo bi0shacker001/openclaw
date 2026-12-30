@@ -68,6 +68,25 @@ export async function assertInstalledNodeDevSource(
   );
 }
 
+export async function assertInstalledNodeForkPackageSource(
+  packageRoot: string,
+  targetVersion: string,
+): Promise<void> {
+  const info = asRecord(
+    await tryReadJson(path.join(packageRoot, "dist", "build-info.json"), {
+      maxBytes: MAX_METADATA_BYTES,
+    }),
+  );
+  if (
+    info.version !== targetVersion ||
+    typeof info.commit !== "string" ||
+    !FULL_SHA.test(info.commit) ||
+    info.forkDevQualification !== undefined
+  ) {
+    throw new Error("Fork package build info does not match the requested package source.");
+  }
+}
+
 async function archiveIntegrity(archivePath: string): Promise<string> {
   const hash = createHash("sha512");
   for await (const chunk of createReadStream(archivePath)) {

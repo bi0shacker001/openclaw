@@ -6,6 +6,7 @@ import {
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { CORE_WORKER_LAUNCH_TOOL_NAMES } from "../agents/tool-catalog.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
+import { usesForkFeed } from "../infra/fork-release.js";
 import {
   NODE_RUNNER_INVENTORY_UPDATE_METHOD,
   NODE_WORKER_BUNDLE_RETENTION_VERSION,
@@ -28,8 +29,10 @@ import {
 } from "../infra/node-runner-inventory.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { NODE_HOST_STATS_EVENT, NODE_HOST_STATS_INTERVAL_MS } from "../shared/node-host-stats.js";
+import { resolveRuntimeServiceForkDevSourcePin } from "../version.js";
 import type { NodeHostClient } from "./client.js";
 import { sampleNodeHostStats, sampleNodeHostStatsDetails } from "./host-stats.js";
+import { supportsNodeHostLauncherSourceTransition } from "./launcher-client.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import { readPersonaWorker } from "./persona-worker.js";
 import type { prepareNodeHostRuntime, NodeHostInventory } from "./runtime.js";
@@ -315,6 +318,16 @@ export function startNodeHostConnection({
           ? {
               enabled: true,
               ...(persona ? { persona } : {}),
+              ...(persona?.workerType === "managed" &&
+              usesForkFeed() &&
+              gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_FORK_DEV_SOURCE)
+                ? {
+                    forkDevSource: resolveRuntimeServiceForkDevSourcePin(),
+                    ...(supportsNodeHostLauncherSourceTransition()
+                      ? { forkSourceTransition: true as const }
+                      : {}),
+                  }
+                : {}),
               capacity: {
                 total: hostingCapacity.total,
                 available: hostingCapacity.available,
