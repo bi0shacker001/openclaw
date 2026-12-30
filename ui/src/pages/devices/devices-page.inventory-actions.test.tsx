@@ -225,7 +225,7 @@ describe("Devices inventory actions", () => {
             ok: true,
             nodeId: managed.nodeId,
             command,
-            payload: { state: "started" },
+            payload: { state: "started", sharedRoot: "/srv/shared-fixture" },
             payloadJSON: null,
           };
         }
@@ -272,6 +272,7 @@ describe("Devices inventory actions", () => {
 
       button(page.container, t("devices.managedGateway.status")).click();
       await waitForSolid(() => expect(page.container.textContent).toContain("State: running"));
+      expect(page.container.textContent).toContain("/srv/shared-fixture");
       expect(invokes(request)).toHaveLength(1);
       expect(invokes(request)[0]![1]).toMatchObject({
         nodeId: "managed-node",
