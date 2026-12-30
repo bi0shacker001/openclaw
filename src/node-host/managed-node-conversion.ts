@@ -35,16 +35,27 @@ export function parseManagedNodeConversionRequest(value: unknown): ManagedNodeCo
   }
   const raw = value as Record<string, unknown>;
   if (
-    Object.keys(raw).some((key) => !["requestId", "expectedMode", "mode", "agentId"].includes(key)) ||
-    typeof raw.requestId !== "string" || !REQUEST_ID.test(raw.requestId) ||
+    Object.keys(raw).some(
+      (key) => !["requestId", "expectedMode", "mode", "agentId"].includes(key),
+    ) ||
+    typeof raw.requestId !== "string" ||
+    !REQUEST_ID.test(raw.requestId) ||
     (raw.expectedMode !== "ordinary" && raw.expectedMode !== "managed") ||
     (raw.mode !== "ordinary" && raw.mode !== "managed") ||
     raw.mode === raw.expectedMode ||
-    typeof raw.agentId !== "string" || !ID.test(raw.agentId)
+    typeof raw.agentId !== "string" ||
+    !ID.test(raw.agentId)
   ) {
-    throw new Error("A conversion requires the request ID, exact previous mode, target mode and persona ID");
+    throw new Error(
+      "A conversion requires the request ID, exact previous mode, target mode and persona ID",
+    );
   }
-  return { requestId: raw.requestId, expectedMode: raw.expectedMode, mode: raw.mode, agentId: raw.agentId };
+  return {
+    requestId: raw.requestId,
+    expectedMode: raw.expectedMode,
+    mode: raw.mode,
+    agentId: raw.agentId,
+  };
 }
 
 type ConversionContext = {
@@ -55,12 +66,24 @@ type ConversionContext = {
   account?: { username: string; uid: number; gid: number };
   uid?: number;
   gid?: number;
-  inspectWorkspace?: (path: string) => { realPath: string; directory: boolean; uid: number; gid: number; mode: number };
+  inspectWorkspace?: (path: string) => {
+    realPath: string;
+    directory: boolean;
+    uid: number;
+    gid: number;
+    mode: number;
+  };
 };
 
 function inspectRealWorkspace(workspacePath: string) {
   const info = statSync(workspacePath);
-  return { realPath: realpathSync(workspacePath), directory: info.isDirectory(), uid: info.uid, gid: info.gid, mode: info.mode };
+  return {
+    realPath: realpathSync(workspacePath),
+    directory: info.isDirectory(),
+    uid: info.uid,
+    gid: info.gid,
+    mode: info.mode,
+  };
 }
 
 /**
@@ -76,7 +99,8 @@ export function prepareManagedNodeConversion(
   const account = context.account ?? userInfo();
   if (
     (context.platform ?? process.platform) !== "linux" ||
-    account.uid <= 0 || account.gid <= 0 ||
+    account.uid <= 0 ||
+    account.gid <= 0 ||
     (context.uid ?? process.getuid?.()) !== account.uid ||
     (context.gid ?? process.getgid?.()) !== account.gid
   ) {
@@ -84,14 +108,22 @@ export function prepareManagedNodeConversion(
   }
   const configured = PERSONA_ENV_KEYS.some((key) => env[key] !== undefined);
   const managed = env.OPENCLAW_PERSONA_WORKER_TYPE === "managed";
-  if (configured && (!managed || env.OPENCLAW_PERSONA_ISOLATION !== "account" ||
-      env.OPENCLAW_PERSONA_CONTEXT !== undefined || env.OPENCLAW_PERSONA_WORKSPACE_CONTEXT !== undefined)) {
+  if (
+    configured &&
+    (!managed ||
+      env.OPENCLAW_PERSONA_ISOLATION !== "account" ||
+      env.OPENCLAW_PERSONA_CONTEXT !== undefined ||
+      env.OPENCLAW_PERSONA_WORKSPACE_CONTEXT !== undefined)
+  ) {
     throw new Error("A separately configured persona isolation policy cannot be converted");
   }
   if ((managed ? "managed" : "ordinary") !== request.expectedMode) {
     throw new Error("Node mode changed; re-read the selected device before converting");
   }
-  if (managed && (env.OPENCLAW_PERSONA_ID !== request.agentId || env.OPENCLAW_PERSONA_USER !== account.username)) {
+  if (
+    managed &&
+    (env.OPENCLAW_PERSONA_ID !== request.agentId || env.OPENCLAW_PERSONA_USER !== account.username)
+  ) {
     throw new Error("Conversion requires the exact existing managed persona and service account");
   }
   const workspacePath = managed ? env.OPENCLAW_PERSONA_WORKSPACE : context.localWorkspacePath;
@@ -100,10 +132,15 @@ export function prepareManagedNodeConversion(
   }
   const info = (context.inspectWorkspace ?? inspectRealWorkspace)(workspacePath);
   if (
-    info.realPath !== workspacePath || !info.directory ||
-    info.uid !== account.uid || info.gid !== account.gid || (info.mode & 0o777) !== 0o700
+    info.realPath !== workspacePath ||
+    !info.directory ||
+    info.uid !== account.uid ||
+    info.gid !== account.gid ||
+    (info.mode & 0o777) !== 0o700
   ) {
-    throw new Error("The existing workspace must be private (0700) and owned by the node service account");
+    throw new Error(
+      "The existing workspace must be private (0700) and owned by the node service account",
+    );
   }
   return {
     mode: request.mode,
@@ -111,9 +148,17 @@ export function prepareManagedNodeConversion(
     workspacePath,
     ...(request.mode === "managed" ? { agentId: request.agentId } : {}),
     ...(env.OPENCLAW_MANAGED_GATEWAY_PROFILE || context.previousLocalRole?.gatewayProfile
-      ? {gatewayProfile:env.OPENCLAW_MANAGED_GATEWAY_PROFILE ?? context.previousLocalRole?.gatewayProfile} : {}),
+      ? {
+          gatewayProfile:
+            env.OPENCLAW_MANAGED_GATEWAY_PROFILE ?? context.previousLocalRole?.gatewayProfile,
+        }
+      : {}),
     ...(env.OPENCLAW_MANAGED_GATEWAY_SHARED_ROOT || context.previousLocalRole?.sharedRoot
-      ? {sharedRoot:env.OPENCLAW_MANAGED_GATEWAY_SHARED_ROOT ?? context.previousLocalRole?.sharedRoot} : {}),
+      ? {
+          sharedRoot:
+            env.OPENCLAW_MANAGED_GATEWAY_SHARED_ROOT ?? context.previousLocalRole?.sharedRoot,
+        }
+      : {}),
   };
 }
 

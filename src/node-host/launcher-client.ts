@@ -184,18 +184,33 @@ export function requestNodeHostLauncherRoleConversion(params: {
   if (!supportsNodeHostLauncherRoleConversion()) {
     return Promise.reject(new Error("This node supervisor needs an update before conversion."));
   }
-  return requestLauncherReply({ type: "openclaw.node.role", ...params }, "openclaw.node.role-result");
+  return requestLauncherReply(
+    { type: "openclaw.node.role", ...params },
+    "openclaw.node.role-result",
+  );
 }
 
-export type NodeRoleOutcome = { requestId: string; mode: "managed" | "ordinary"; agentId?: string; error?: string };
+export type NodeRoleOutcome = {
+  requestId: string;
+  mode: "managed" | "ordinary";
+  agentId?: string;
+  error?: string;
+};
 export function onNodeHostLauncherRoleOutcome(listener: (outcome: NodeRoleOutcome) => void): void {
   const target: EventEmitter = launcherChannel() ?? process;
   target.on("message", (message: unknown) => {
-    if (isRecord(message) && message.type === "openclaw.node.role-outcome" &&
-        typeof message.requestId === "string" && (message.mode === "managed" || message.mode === "ordinary")) {
-      listener({ requestId: message.requestId, mode: message.mode,
-        ...(typeof message.agentId === "string" ? {agentId:message.agentId} : {}),
-        ...(typeof message.error === "string" ? {error:message.error} : {})});
+    if (
+      isRecord(message) &&
+      message.type === "openclaw.node.role-outcome" &&
+      typeof message.requestId === "string" &&
+      (message.mode === "managed" || message.mode === "ordinary")
+    ) {
+      listener({
+        requestId: message.requestId,
+        mode: message.mode,
+        ...(typeof message.agentId === "string" ? { agentId: message.agentId } : {}),
+        ...(typeof message.error === "string" ? { error: message.error } : {}),
+      });
     }
   });
 }

@@ -19,7 +19,12 @@ import { Socket } from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveOpenClawCliInvocation } from "./cli-invocation.mjs";
-import { applyManagedNodeRole, assertLocalNodeRole, readLocalNodeRole, commitLocalNodeRole } from "./node-host-role.mjs";
+import {
+  applyManagedNodeRole,
+  assertLocalNodeRole,
+  readLocalNodeRole,
+  commitLocalNodeRole,
+} from "./node-host-role.mjs";
 
 const CHILD_ARGUMENT = "--openclaw-node-host-child";
 const MANAGED_CHILD_ARGUMENT = "--openclaw-node-host-managed-child";
@@ -624,7 +629,8 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
             if (requestedUpdate && candidate) {
               requestedUpdate.error = `OpenClaw ${candidate.manifest.version} did not reconnect within five minutes, so the previous version was restored.`;
             }
-            if (requestedRole && roleCandidate) requestedRole.error = "Converted node did not reconnect; previous mode restored.";
+            if (requestedRole && roleCandidate)
+              requestedRole.error = "Converted node did not reconnect; previous mode restored.";
             process.stderr.write(
               "openclaw: updated node did not reconnect within five minutes; restoring the previous runtime.\n",
             );
@@ -688,7 +694,9 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
                 releaseActivation = undefined;
               } catch (error) {
                 candidateFailed = true;
-                if (requestedRole) requestedRole.error = "Converted node role could not be persisted; previous mode restored.";
+                if (requestedRole)
+                  requestedRole.error =
+                    "Converted node role could not be persisted; previous mode restored.";
                 child.kill("SIGTERM");
                 readyKillTimer = setTimeout(() => child.kill("SIGKILL"), 30_000);
                 readyKillTimer.unref();
@@ -729,19 +737,33 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
           if (message.type === "openclaw.node.role") {
             let claimed;
             try {
-              if (!ready || candidate || pending || pendingRole || stoppingSignal) throw new Error("Node is not ready for role conversion");
-              if (typeof message.requestId !== "string" || !/^[a-f0-9-]{36}$/u.test(message.requestId)) throw new Error("Invalid node role request ID");
+              if (!ready || candidate || pending || pendingRole || stoppingSignal)
+                throw new Error("Node is not ready for role conversion");
+              if (
+                typeof message.requestId !== "string" ||
+                !/^[a-f0-9-]{36}$/u.test(message.requestId)
+              )
+                throw new Error("Invalid node role request ID");
               const role = assertLocalNodeRole(message.role);
-              const currentMode = childEnv.OPENCLAW_PERSONA_WORKER_TYPE === "managed" ? "managed" : "ordinary";
-              if (role.mode === currentMode) throw new Error("Node role has changed; re-read it before conversion");
+              const currentMode =
+                childEnv.OPENCLAW_PERSONA_WORKER_TYPE === "managed" ? "managed" : "ordinary";
+              if (role.mode === currentMode)
+                throw new Error("Node role has changed; re-read it before conversion");
               claimed = claimActivation(runtimeDirectory);
               pendingRole = { role };
-              requestedRole = { requestId: message.requestId, mode: role.mode, agentId: role.agentId };
+              requestedRole = {
+                requestId: message.requestId,
+                mode: role.mode,
+                agentId: role.agentId,
+              };
               releaseActivation = claimed;
               messages.send({ type: "openclaw.node.role-result", ok: true }, () => {});
             } catch (error) {
               claimed?.();
-              messages.send({ type: "openclaw.node.role-result", ok: false, error: error.message }, () => {});
+              messages.send(
+                { type: "openclaw.node.role-result", ok: false, error: error.message },
+                () => {},
+              );
             }
             return;
           }
@@ -805,7 +827,8 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
         continue;
       }
       if (roleCandidate && !ready) {
-        if (requestedRole) requestedRole.error ??= "Converted node failed to reconnect; previous mode restored.";
+        if (requestedRole)
+          requestedRole.error ??= "Converted node failed to reconnect; previous mode restored.";
         pendingRole = undefined;
         releaseActivation?.();
         releaseActivation = undefined;
@@ -813,7 +836,8 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
       }
       if (pendingRole && result.code === 0 && !result.signal) continue;
       if (pendingRole) {
-        if (requestedRole) requestedRole.error = "Node did not stop cleanly; previous mode restored.";
+        if (requestedRole)
+          requestedRole.error = "Node did not stop cleanly; previous mode restored.";
         pendingRole = undefined;
         releaseActivation?.();
         releaseActivation = undefined;

@@ -44,7 +44,11 @@ export type NodeListNode = NodeIdentityMetadata & {
   /** `node.update` works here and the node is older than the Gateway or must update. */
   updateSupported?: true;
   roleConversionSupported?: true;
-  roleConversionStatus?: { phase: "restarting" | "done" | "failed"; mode: "managed" | "ordinary"; reason?: string };
+  roleConversionStatus?: {
+    phase: "restarting" | "done" | "failed";
+    mode: "managed" | "ordinary";
+    reason?: string;
+  };
   updateStatus?: NodeUpdateStatus;
   nodePluginTools?: NodePluginToolDescriptor[];
   permissions?: Record<string, boolean>;

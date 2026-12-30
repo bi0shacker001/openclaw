@@ -1,134 +1,327 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
-import { isConfiguredAgent } from "./agents-config-mutations.js";
 import { mutateConfigFileWithRetry } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { NODE_MANAGED_GATEWAY_CONTROL_COMMAND, NODE_ROLE_CONVERT_COMMAND } from "../../infra/node-commands.js";
-import { canRequestNodeRoleConversion, getNodeWorkerSupervisorTransport, invokeNodeRoleConversion, invalidateNodeCatalog } from "../node-registry-private.js";
+import {
+  NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
+  NODE_ROLE_CONVERT_COMMAND,
+} from "../../infra/node-commands.js";
+import {
+  canRequestNodeRoleConversion,
+  getNodeWorkerSupervisorTransport,
+  invokeNodeRoleConversion,
+  invalidateNodeCatalog,
+} from "../node-registry-private.js";
 import type { NodeSession } from "../node-session.types.js";
+import { isConfiguredAgent } from "./agents-config-mutations.js";
 import type { GatewayRequestContext } from "./shared-types.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
-type Binding = NonNullable<NonNullable<OpenClawConfig["cloudWorkers"]>["requiredAgentDevices"]>[string];
+type Binding = NonNullable<
+  NonNullable<OpenClawConfig["cloudWorkers"]>["requiredAgentDevices"]
+>[string];
 type Mode = "managed" | "ordinary";
 type Status = { phase: "restarting" | "done" | "failed"; mode: Mode; reason?: string };
-type Pending = { requestId:string; nodeId:string; agentId:string; profileId:string; mode:Mode; pairingIdentity:string; pairingGeneration:string; previousConnId:string; previousBinding:Binding|undefined; expiresAt:number; status:Status; finishing?:boolean };
-const pendingByRegistry = new WeakMap<object, Map<string,Pending>>();
-const conversions = (registry:object) => {
-  let entries=pendingByRegistry.get(registry);
-  if(!entries){entries=new Map();pendingByRegistry.set(registry,entries);}
+type Pending = {
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  profileId: string;
+  mode: Mode;
+  pairingIdentity: string;
+  pairingGeneration: string;
+  previousConnId: string;
+  previousBinding: Binding | undefined;
+  expiresAt: number;
+  status: Status;
+  finishing?: boolean;
+};
+const pendingByRegistry = new WeakMap<object, Map<string, Pending>>();
+const conversions = (registry: object) => {
+  let entries = pendingByRegistry.get(registry);
+  if (!entries) {
+    entries = new Map();
+    pendingByRegistry.set(registry, entries);
+  }
   return entries;
 };
-const ID=/^[a-z0-9][a-z0-9_-]{0,63}$/u;
+const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 
-export function readNodeRoleConversionStatus(registry:object,nodeId:string):Status|undefined {
-  const entry=conversions(registry).get(nodeId);
-  if(entry?.status.phase==="restarting" && entry.expiresAt<Date.now()){
-    entry.status={phase:"failed",mode:entry.mode,reason:"Conversion outcome unconfirmed; re-read the connected device."};
+export function readNodeRoleConversionStatus(registry: object, nodeId: string): Status | undefined {
+  const entry = conversions(registry).get(nodeId);
+  if (entry?.status.phase === "restarting" && entry.expiresAt < Date.now()) {
+    entry.status = {
+      phase: "failed",
+      mode: entry.mode,
+      reason: "Conversion outcome unconfirmed; re-read the connected device.",
+    };
   }
   return entry?.status;
 }
 
-function validateSelection(cfg: OpenClawConfig, params:{nodeId:string;agentId:string;profileId:string;mode:Mode}) {
-  const {nodeId,agentId,profileId,mode}=params;
-  const bindings=cfg.cloudWorkers?.requiredAgentDevices??{};
-  const previous=bindings[agentId];
-  const conflicting=Object.entries(bindings).some(([id,b])=>id!==agentId&&(b.deviceId===nodeId||b.profileId===profileId));
-  const profile=cfg.cloudWorkers?.profiles?.[profileId];
-  if(!isConfiguredAgent(cfg,agentId)||conflicting||profile?.provider!=="device"||profile.settings?.device!==nodeId||
-    (profile.settings?.inference!==undefined&&profile.settings.inference!=="gateway")||
-    (previous&&(previous.deviceId!==nodeId||previous.profileId!==profileId))) {
+function validateSelection(
+  cfg: OpenClawConfig,
+  params: { nodeId: string; agentId: string; profileId: string; mode: Mode },
+) {
+  const { nodeId, agentId, profileId, mode } = params;
+  const bindings = cfg.cloudWorkers?.requiredAgentDevices ?? {};
+  const previous = bindings[agentId];
+  const conflicting = Object.entries(bindings).some(
+    ([id, b]) => id !== agentId && (b.deviceId === nodeId || b.profileId === profileId),
+  );
+  const profile = cfg.cloudWorkers?.profiles?.[profileId];
+  if (
+    !isConfiguredAgent(cfg, agentId) ||
+    conflicting ||
+    profile?.provider !== "device" ||
+    profile.settings?.device !== nodeId ||
+    (profile.settings?.inference !== undefined && profile.settings.inference !== "gateway") ||
+    (previous && (previous.deviceId !== nodeId || previous.profileId !== profileId))
+  ) {
     throw new Error("Select a configured persona and its exact device worker profile.");
   }
-  if(mode==="ordinary"){
-    if(previous?.workerType!=="managed")throw new Error("The selected managed persona binding has changed.");
-    if(Object.values(cfg.cloudWorkers?.requiredAgentCronJobs??{}).includes(agentId))throw new Error("Move this persona's required scheduled jobs before converting it to ordinary.");
+  if (mode === "ordinary") {
+    if (previous?.workerType !== "managed")
+      throw new Error("The selected managed persona binding has changed.");
+    if (Object.values(cfg.cloudWorkers?.requiredAgentCronJobs ?? {}).includes(agentId))
+      throw new Error(
+        "Move this persona's required scheduled jobs before converting it to ordinary.",
+      );
   }
-  return previous?structuredClone(previous):undefined;
+  return previous ? structuredClone(previous) : undefined;
 }
 
-export function projectConvertedBinding(cfg:OpenClawConfig, conversion:Pick<Pending,"nodeId"|"agentId"|"profileId"|"mode"|"previousBinding">, workspacePath?:string) {
-  const previous=validateSelection(cfg,conversion);
-  if(!isDeepStrictEqual(previous,conversion.previousBinding))throw new Error("The selected persona binding changed while the device was restarting.");
-  const workers=cfg.cloudWorkers!;
-  if(conversion.mode==="managed"){
-    if(!workspacePath||!workspacePath.startsWith("/")||workspacePath==="/"||(previous?.workspacePath&&previous.workspacePath!==workspacePath))throw new Error("Signed node workspace does not match the selected persona.");
-    workers.requiredAgentDevices={...workers.requiredAgentDevices,[conversion.agentId]:{workerType:"managed",profileId:conversion.profileId,deviceId:conversion.nodeId,workspacePath}};
+export function projectConvertedBinding(
+  cfg: OpenClawConfig,
+  conversion: Pick<Pending, "nodeId" | "agentId" | "profileId" | "mode" | "previousBinding">,
+  workspacePath?: string,
+) {
+  const previous = validateSelection(cfg, conversion);
+  if (!isDeepStrictEqual(previous, conversion.previousBinding))
+    throw new Error("The selected persona binding changed while the device was restarting.");
+  const workers = cfg.cloudWorkers!;
+  if (conversion.mode === "managed") {
+    if (
+      !workspacePath ||
+      !workspacePath.startsWith("/") ||
+      workspacePath === "/" ||
+      (previous?.workspacePath && previous.workspacePath !== workspacePath)
+    )
+      throw new Error("Signed node workspace does not match the selected persona.");
+    workers.requiredAgentDevices = {
+      ...workers.requiredAgentDevices,
+      [conversion.agentId]: {
+        workerType: "managed",
+        profileId: conversion.profileId,
+        deviceId: conversion.nodeId,
+        workspacePath,
+      },
+    };
   } else {
-    const remaining={...workers.requiredAgentDevices};
+    const remaining = { ...workers.requiredAgentDevices };
     delete remaining[conversion.agentId];
-    if(Object.keys(remaining).length)workers.requiredAgentDevices=remaining;
+    if (Object.keys(remaining).length) workers.requiredAgentDevices = remaining;
     else delete workers.requiredAgentDevices;
   }
 }
 
-export const nodeRoleConversionHandlers:GatewayRequestHandlers={
-  "node.role.convert":async ({params,respond,context,client})=>{
-    const fail=(message:string)=>respond(false,undefined,errorShape(ErrorCodes.INVALID_REQUEST,message));
-    if(!client?.connect?.scopes?.includes("operator.admin")){fail("Only an administrator can convert a device.");return;}
-    const {nodeId,agentId,profileId,mode}=params;
-    if(Object.keys(params).some(k=>!["nodeId","agentId","profileId","mode"].includes(k)) ||
-      typeof nodeId!=="string"||!/^[a-f0-9]{64}$/u.test(nodeId)||
-      typeof agentId!=="string"||!ID.test(agentId)||typeof profileId!=="string"||!ID.test(profileId)||
-      (mode!=="managed"&&mode!=="ordinary")){fail("Select an exact device, persona and worker profile.");return;}
+export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
+  "node.role.convert": async ({ params, respond, context, client }) => {
+    const fail = (message: string) =>
+      respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
+    if (!client?.connect?.scopes?.includes("operator.admin")) {
+      fail("Only an administrator can convert a device.");
+      return;
+    }
+    const { nodeId, agentId, profileId, mode } = params;
+    if (
+      Object.keys(params).some((k) => !["nodeId", "agentId", "profileId", "mode"].includes(k)) ||
+      typeof nodeId !== "string" ||
+      !/^[a-f0-9]{64}$/u.test(nodeId) ||
+      typeof agentId !== "string" ||
+      !ID.test(agentId) ||
+      typeof profileId !== "string" ||
+      !ID.test(profileId) ||
+      (mode !== "managed" && mode !== "ordinary")
+    ) {
+      fail("Select an exact device, persona and worker profile.");
+      return;
+    }
     try {
-      const old=readNodeRoleConversionStatus(context.nodeRegistry,nodeId);
-      if(old?.phase==="restarting")throw new Error("A conversion is already restarting this device.");
-      const session=await context.nodeRegistry.getCurrentConnected(nodeId);
-      if(!session?.pairingIdentity||!session.pairingGeneration||!canRequestNodeRoleConversion(context.nodeRegistry,session))throw new Error("Update this device and reconnect to enable node conversion.");
-      const proof=await getNodeWorkerSupervisorTransport(context.nodeRegistry).getCurrentNode(nodeId);
-      const persona=proof?.workerHost.persona;
-      const currentMode=persona?.workerType==="managed"?"managed":"ordinary";
-      if((persona&&persona.workerType!=="managed")||currentMode===mode||
-        (currentMode==="managed"&&persona?.agentId!==agentId))throw new Error("The selected node's current persona or mode does not match.");
-      const previousBinding=validateSelection(context.getRuntimeConfig(),{nodeId,agentId,profileId,mode});
-      if(mode==="ordinary"&&previousBinding?.workspacePath!==persona?.workspacePath)throw new Error("The signed workspace does not match the managed binding.");
-      const conversion:Pending={requestId:randomUUID(),nodeId,agentId,profileId,mode,pairingIdentity:session.pairingIdentity,pairingGeneration:session.pairingGeneration,previousConnId:session.connId,previousBinding,expiresAt:Date.now()+6*60_000,status:{phase:"restarting",mode}};
-      conversions(context.nodeRegistry).set(nodeId,conversion);
+      const old = readNodeRoleConversionStatus(context.nodeRegistry, nodeId);
+      if (old?.phase === "restarting")
+        throw new Error("A conversion is already restarting this device.");
+      const session = await context.nodeRegistry.getCurrentConnected(nodeId);
+      if (
+        !session?.pairingIdentity ||
+        !session.pairingGeneration ||
+        !canRequestNodeRoleConversion(context.nodeRegistry, session)
+      )
+        throw new Error("Update this device and reconnect to enable node conversion.");
+      const proof = await getNodeWorkerSupervisorTransport(context.nodeRegistry).getCurrentNode(
+        nodeId,
+      );
+      const persona = proof?.workerHost.persona;
+      const currentMode = persona?.workerType === "managed" ? "managed" : "ordinary";
+      if (
+        (persona && persona.workerType !== "managed") ||
+        currentMode === mode ||
+        (currentMode === "managed" && persona?.agentId !== agentId)
+      )
+        throw new Error("The selected node's current persona or mode does not match.");
+      const previousBinding = validateSelection(context.getRuntimeConfig(), {
+        nodeId,
+        agentId,
+        profileId,
+        mode,
+      });
+      if (mode === "ordinary" && previousBinding?.workspacePath !== persona?.workspacePath)
+        throw new Error("The signed workspace does not match the managed binding.");
+      const conversion: Pending = {
+        requestId: randomUUID(),
+        nodeId,
+        agentId,
+        profileId,
+        mode,
+        pairingIdentity: session.pairingIdentity,
+        pairingGeneration: session.pairingGeneration,
+        previousConnId: session.connId,
+        previousBinding,
+        expiresAt: Date.now() + 6 * 60_000,
+        status: { phase: "restarting", mode },
+      };
+      conversions(context.nodeRegistry).set(nodeId, conversion);
       invalidateNodeCatalog(context.nodeRegistry);
-      const result=await invokeNodeRoleConversion(context.nodeRegistry,{nodeId,expectedConnId:session.connId,expectedPairingGeneration:session.pairingGeneration,params:{requestId:conversion.requestId,expectedMode:currentMode,mode,agentId},timeoutMs:30_000});
-      if(!result.ok){
-        conversion.status={phase:"restarting",mode,reason:"Acceptance unconfirmed; waiting for the device to reconnect."};
+      const expiry = setTimeout(() => {
+        if (
+          conversions(context.nodeRegistry).get(nodeId) === conversion &&
+          conversion.status.phase === "restarting"
+        ) {
+          conversion.status = {
+            phase: "failed",
+            mode,
+            reason: "Conversion outcome unconfirmed; re-read the connected device.",
+          };
+          invalidateNodeCatalog(context.nodeRegistry);
+        }
+      }, 6 * 60_000);
+      expiry.unref();
+      const result = await invokeNodeRoleConversion(context.nodeRegistry, {
+        nodeId,
+        expectedConnId: session.connId,
+        expectedPairingGeneration: session.pairingGeneration,
+        params: { requestId: conversion.requestId, expectedMode: currentMode, mode, agentId },
+        timeoutMs: 30_000,
+      });
+      if (!result.ok) {
+        conversion.status = {
+          phase: "restarting",
+          mode,
+          reason: "Acceptance unconfirmed; waiting for the device to reconnect.",
+        };
         invalidateNodeCatalog(context.nodeRegistry);
       }
-      respond(true,{requestId:conversion.requestId,phase:"restarting"},undefined);
-    } catch(error){fail(error instanceof Error?error.message:"Node conversion failed. Re-read its current state.");}
-  }
+      respond(true, { requestId: conversion.requestId, phase: "restarting" }, undefined);
+    } catch (error) {
+      fail(
+        error instanceof Error
+          ? error.message
+          : "Node conversion failed. Re-read its current state.",
+      );
+    }
+  },
 };
 
-export async function acceptNodeRoleConversionStatus(context:GatewayRequestContext,session:NodeSession,status:unknown):Promise<boolean>{
-  if(!status||typeof status!=="object")return false;
-  const receipt=status as Record<string,unknown>;
-  const conversion=conversions(context.nodeRegistry).get(session.nodeId);
-  if(!conversion||conversion.finishing||conversion.status.phase!=="restarting"||conversion.expiresAt<Date.now()||
-    receipt.requestId!==conversion.requestId||receipt.mode!==conversion.mode||
-    session.connId===conversion.previousConnId||session.pairingIdentity!==conversion.pairingIdentity||session.pairingGeneration!==conversion.pairingGeneration)return false;
-  conversion.finishing=true;
-  try{
-    if(typeof receipt.error==="string")throw new Error("Node restored its previous mode after conversion failed.");
-    const assertConnection=async()=>{
-      const current=await context.nodeRegistry.getCurrentConnected(session.nodeId);
-      if(current?.connId!==session.connId||current?.pairingIdentity!==conversion.pairingIdentity||current?.pairingGeneration!==conversion.pairingGeneration)throw new Error("Node pairing or connection changed during conversion.");
+export async function acceptNodeRoleConversionStatus(
+  context: GatewayRequestContext,
+  session: NodeSession,
+  status: unknown,
+): Promise<boolean> {
+  if (!status || typeof status !== "object") return false;
+  const receipt = status as Record<string, unknown>;
+  const conversion = conversions(context.nodeRegistry).get(session.nodeId);
+  if (
+    !conversion ||
+    conversion.finishing ||
+    conversion.status.phase !== "restarting" ||
+    conversion.expiresAt < Date.now() ||
+    receipt.requestId !== conversion.requestId ||
+    receipt.mode !== conversion.mode ||
+    session.connId === conversion.previousConnId ||
+    session.pairingIdentity !== conversion.pairingIdentity ||
+    session.pairingGeneration !== conversion.pairingGeneration
+  )
+    return false;
+  conversion.finishing = true;
+  try {
+    if (typeof receipt.error === "string")
+      throw new Error("Node restored its previous mode after conversion failed.");
+    const assertConnection = async () => {
+      const current = await context.nodeRegistry.getCurrentConnected(session.nodeId);
+      if (
+        current?.connId !== session.connId ||
+        current?.pairingIdentity !== conversion.pairingIdentity ||
+        current?.pairingGeneration !== conversion.pairingGeneration
+      )
+        throw new Error("Node pairing or connection changed during conversion.");
       return current;
     };
-    const current=await assertConnection();
-    const transport=getNodeWorkerSupervisorTransport(context.nodeRegistry);
+    const current = await assertConnection();
+    const transport = getNodeWorkerSupervisorTransport(context.nodeRegistry);
     // The inventory declaration follows the authenticated hello; wait briefly for the signed proof.
-    let proof=await transport.getCurrentNode(session.nodeId);
-    for(let attempt=0;conversion.mode==="managed"&&(!proof||proof.connId!==session.connId)&&attempt<30;attempt++){
-      await new Promise(resolve=>setTimeout(resolve,1000));await assertConnection();proof=await transport.getCurrentNode(session.nodeId);
+    let proof = await transport.getCurrentNode(session.nodeId);
+    for (
+      let attempt = 0;
+      conversion.mode === "managed" && (!proof || proof.connId !== session.connId) && attempt < 30;
+      attempt++
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await assertConnection();
+      proof = await transport.getCurrentNode(session.nodeId);
     }
-    const persona=proof?.workerHost.persona;
-    if(conversion.mode==="managed"&&(!proof||proof.connId!==session.connId||!transport.isCurrent(proof)||persona?.workerType!=="managed"||persona.agentId!==conversion.agentId||!persona.workspacePath))throw new Error("The reconnected device did not provide matching signed managed persona proof.");
-    if(conversion.mode==="ordinary"&&(current.declaredCommands.includes(NODE_MANAGED_GATEWAY_CONTROL_COMMAND)||persona))throw new Error("The reconnected device is not ordinary.");
-    if(!current.sessionCommandsCeiling?.includes(NODE_ROLE_CONVERT_COMMAND))throw new Error("Converted device no longer advertises its native conversion capability.");
+    const persona = proof?.workerHost.persona;
+    if (
+      conversion.mode === "managed" &&
+      (!proof ||
+        proof.connId !== session.connId ||
+        !transport.isCurrent(proof) ||
+        persona?.workerType !== "managed" ||
+        persona.agentId !== conversion.agentId ||
+        !persona.workspacePath)
+    )
+      throw new Error(
+        "The reconnected device did not provide matching signed managed persona proof.",
+      );
+    if (
+      conversion.mode === "ordinary" &&
+      (current.declaredCommands.includes(NODE_MANAGED_GATEWAY_CONTROL_COMMAND) || persona)
+    )
+      throw new Error("The reconnected device is not ordinary.");
+    if (!current.sessionCommandsCeiling?.includes(NODE_ROLE_CONVERT_COMMAND))
+      throw new Error("Converted device no longer advertises its native conversion capability.");
     await mutateConfigFileWithRetry({
-      afterWrite:{mode:"auto"},
-      mutate:async draft=>{await assertConnection();if(conversion.mode==="managed"&&(!proof||!transport.isCurrent(proof)))throw new Error("Managed node proof changed.");projectConvertedBinding(draft,conversion,persona?.workspacePath);},
+      afterWrite: { mode: "auto" },
+      mutate: async (draft) => {
+        await assertConnection();
+        if (conversion.mode === "managed" && (!proof || !transport.isCurrent(proof)))
+          throw new Error("Managed node proof changed.");
+        projectConvertedBinding(draft, conversion, persona?.workspacePath);
+      },
     });
-    conversion.status={phase:"done",mode:conversion.mode};
-  }catch(error){conversion.status={phase:"failed",mode:conversion.mode,reason:error instanceof Error?error.message:"Conversion outcome unconfirmed. Re-read the device."};}
-  finally{conversion.finishing=false;invalidateNodeCatalog(context.nodeRegistry);}
+    conversion.status = { phase: "done", mode: conversion.mode };
+  } catch (error) {
+    conversion.status = {
+      phase: "failed",
+      mode: conversion.mode,
+      reason:
+        error instanceof Error
+          ? error.message
+          : "Conversion outcome unconfirmed. Re-read the device.",
+    };
+  } finally {
+    conversion.finishing = false;
+    invalidateNodeCatalog(context.nodeRegistry);
+  }
   return true;
 }
