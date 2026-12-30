@@ -3,6 +3,7 @@ import type {
   EnvironmentsListResult,
   SystemInfoResult,
 } from "@openclaw/gateway-protocol";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createEffect, createMemo, createSignal, latest, onSettled, Show } from "solid-js";
 import { GATEWAY_EVENT_DEVICE_PAIR_CHANGED } from "../../../../src/gateway/events.js";
 import type { PresenceEntry } from "../../api/types.ts";
@@ -43,10 +44,16 @@ import { t } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
 import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
+import { generateUUID } from "../../lib/uuid.ts";
 import { createDevicesDialogs } from "./devices-dialogs.ts";
 import { createInventoryPresentation } from "./devices-inventory-presentation.ts";
 import { createDevicePolicyActions } from "./devices-policy-actions.ts";
 import { createDevicePolicyReads, devicePolicyViewProps } from "./devices-policy-reads.ts";
+import {
+  MANAGED_GATEWAY_ADMIN_COMMAND,
+  managedGatewayAgentId,
+  type ManagedGatewayInvokeRequest,
+} from "./managed-gateway-model.ts";
 import { SshEditor, type Machine } from "./ssh-machines.tsx";
 import {
   createDeviceInventoryRead,
@@ -663,6 +670,73 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     ).presented;
   }
 
+  /** Never retries; returns the verified child payload or undefined (stale/refused/failed). */
+  async function invokeManagedGateway(
+    request: ManagedGatewayInvokeRequest,
+  ): Promise<unknown | undefined> {
+    const state = dataState;
+    const scope = gatewayBinding.capture();
+    const client = gatewayBinding.client;
+    const eligible = () =>
+      dataState === state &&
+      gatewayBinding.client === client &&
+      managedGatewayAgentId(
+        state.nodes.find((entry) => entry.nodeId === request.nodeId),
+        { connected: gatewayBinding.connected, canAdmin, canManagePairing },
+        request.command,
+      ) === request.agentId;
+    const operation = request.params.operation;
+    if (
+      !scope ||
+      !client ||
+      request.params.agentId !== request.agentId ||
+      (request.command === MANAGED_GATEWAY_ADMIN_COMMAND && typeof operation !== "string") ||
+      !eligible()
+    ) {
+      return undefined;
+    }
+    try {
+      const result = await client.request<unknown>("node.invoke", {
+        nodeId: request.nodeId,
+        command: request.command,
+        params: request.params,
+        idempotencyKey: generateUUID(),
+      });
+      if (!gatewayBinding.isCurrent(scope) || !eligible()) {
+        return undefined;
+      }
+      if (
+        !isRecord(result) ||
+        result.ok !== true ||
+        result.nodeId !== request.nodeId ||
+        result.command !== request.command
+      ) {
+        return undefined;
+      }
+      let payload = result.payload;
+      if (payload === undefined || payload === null) {
+        try {
+          payload =
+            typeof result.payloadJSON === "string" ? JSON.parse(result.payloadJSON) : undefined;
+        } catch {
+          return undefined;
+        }
+      }
+      if (
+        request.command === MANAGED_GATEWAY_ADMIN_COMMAND &&
+        (!isRecord(payload) ||
+          payload.agentId !== request.agentId ||
+          payload.operation !== operation)
+      ) {
+        return undefined;
+      }
+      return payload;
+    } catch {
+      // Native/child errors may carry request values; expose no detail.
+      return undefined;
+    }
+  }
+
   function viewProps(): DevicesProps {
     const devices = pageData.read();
     const { state: config, canPatch } = configRead();
@@ -725,6 +799,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       onNodeReject: (requestId) => void dialogs.confirmPairingReject("node", requestId),
       onInventoryRemove: (entry) => void dialogs.confirmInventoryRemoval({ kind: "entry", entry }),
       onNodeUpdate: requestNodeUpdate,
+      onManagedGatewayInvoke: invokeManagedGateway,
       onInventoryCleanup: (entries) => {
         if (entries.length > 0) {
           void dialogs.confirmInventoryRemoval({ kind: "stale", entries });

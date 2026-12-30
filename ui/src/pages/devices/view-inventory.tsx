@@ -33,6 +33,13 @@ import { accessPageHref } from "../access/access-location.ts";
 import { CapabilityList } from "./capability-list.tsx";
 import { deviceDesktopEnvironment, DeviceEntryActions } from "./entry-actions.tsx";
 import { HostPressure, HostStats } from "./host-stats.tsx";
+import {
+  MANAGED_GATEWAY_ADMIN_COMMAND,
+  MANAGED_GATEWAY_LIFECYCLE_COMMAND,
+  managedGatewayAgentId,
+  type ManagedGatewayCommand,
+} from "./managed-gateway-model.ts";
+import { ManagedGatewayPanel } from "./managed-gateway-panel.tsx";
 import { SshNodeEntry } from "./ssh-machines.tsx";
 import { PendingDeviceRows, PendingNode } from "./view-pending.tsx";
 import {
@@ -363,6 +370,17 @@ function InventoryEntry(props: {
         return t("devices.inventory.updateAvailable");
     }
   };
+  const managedAccess = () => ({
+    connected: props.devices.connected,
+    canAdmin: props.devices.canAdmin,
+    canManagePairing: props.devices.canManagePairing,
+  });
+  const managedAgent = (command: ManagedGatewayCommand) =>
+    props.devices.onManagedGatewayInvoke
+      ? managedGatewayAgentId(props.entry.node, managedAccess(), command)
+      : undefined;
+  const managedLifecycleAgent = () => managedAgent(MANAGED_GATEWAY_LIFECYCLE_COMMAND);
+  const managedAdminAgent = () => managedAgent(MANAGED_GATEWAY_ADMIN_COMMAND);
   const managedByOpenClawId = () => props.entry.device?.managedBy === "openclaw-id";
   const warnings = createMemo(() => entryWarnings(props.entry, props.devices.gatewayVersion));
   const tokens = createMemo(() => props.entry.device?.tokens ?? []);
@@ -585,6 +603,19 @@ function InventoryEntry(props: {
         </Show>
         <DeviceIdentityFacts id={props.entry.id} remoteIp={props.entry.remoteIp} />
       </dl>
+      <Show when={managedLifecycleAgent()} keyed>
+        {(agentId) => (
+          <ManagedGatewayPanel
+            nodeId={props.entry.node?.nodeId ?? ""}
+            agentId={agentId}
+            lifecycle
+            admin={managedAdminAgent() === agentId}
+            invoke={(request) =>
+              props.devices.onManagedGatewayInvoke?.(request) ?? Promise.resolve(undefined)
+            }
+          />
+        )}
+      </Show>
       {props.children}
     </DeviceDisclosure>
   );
