@@ -446,6 +446,20 @@ class GatewayConfigResolverTest {
   }
 
   @Test
+  fun decodeGatewaySetupCodeValidatesIssuedExpiration() {
+    val future = System.currentTimeMillis() + 60_000L
+    val valid =
+      encodeSetupCode("""{"url":"wss://gateway.example/openclaw","bootstrapToken":"bootstrap-1","expiresAtMs":$future}""")
+    assertEquals("bootstrap-1", decodeGatewaySetupCode(valid)?.bootstrapToken)
+    for (expiry in listOf("1", "-1", "null", "true", "1.5", "\"$future\"")) {
+      val code =
+        encodeSetupCode("""{"url":"wss://gateway.example/openclaw","bootstrapToken":"bootstrap-1","expiresAtMs":$expiry}""")
+      assertNull(decodeGatewaySetupCode(code))
+      assertScannedSetupCodeRejected(code, GatewayEndpointValidationError.INVALID_URL)
+    }
+  }
+
+  @Test
   fun decodeGatewaySetupCodeParsesTlsFingerprint() {
     val fingerprint = "ab01".repeat(16)
     val setupCode =
