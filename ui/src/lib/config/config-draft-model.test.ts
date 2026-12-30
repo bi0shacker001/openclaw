@@ -45,6 +45,61 @@ function validationError(issues: { path: string; message: string }[]) {
 }
 
 describe("config draft model", () => {
+  it("saves and reads back explicit native browser session policy without storing credentials", async () => {
+    const initial = {
+      gateway: {
+        auth: { mode: "trusted-proxy", trustedProxy: { userHeader: "x-openclaw-native-session" } },
+      },
+    };
+    const server = createConfigServerMock();
+    await server.request("config.apply", { raw: JSON.stringify(initial), baseHash: "hash-1" });
+    const properties = {
+      gateway: {
+        type: "object",
+        properties: {
+          auth: {
+            type: "object",
+            properties: {
+              browserLogin: {
+                type: "object",
+                properties: {
+                  sessionMaxAgeSeconds: { type: "integer", minimum: 1 },
+                  requestOfflineAccess: { type: "boolean" },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const { runtimeConfig } = createConfigCapabilityHarness((method, params) =>
+      method === "config.schema"
+        ? Promise.resolve({ schema: { type: "object", properties }, uiHints: {} })
+        : server.request(method, params),
+    );
+    await runtimeConfig.ensureLoaded();
+    await runtimeConfig.ensureSchemaLoaded();
+    try {
+      runtimeConfig.patchForm(["gateway", "auth", "browserLogin", "sessionMaxAgeSeconds"], 28800);
+      runtimeConfig.patchForm(["gateway", "auth", "browserLogin", "requestOfflineAccess"], false);
+      await expect(runtimeConfig.save()).resolves.toBe(true);
+      const submitted = JSON.parse(server.submissions.at(-1)!.raw);
+      const expected = {
+        ...initial,
+        gateway: {
+          auth: {
+            ...initial.gateway.auth,
+            browserLogin: { sessionMaxAgeSeconds: 28800, requestOfflineAccess: false },
+          },
+        },
+      };
+      expect(submitted).toEqual(expected);
+      expect(runtimeConfig.state.configSnapshot?.config).toEqual(expected);
+    } finally {
+      runtimeConfig.dispose();
+    }
+  });
+
   it("keeps scalar form edits bounded before and after autosave replay", async () => {
     vi.useFakeTimers();
     const config = {

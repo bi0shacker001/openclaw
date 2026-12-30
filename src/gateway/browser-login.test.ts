@@ -45,10 +45,14 @@ let url: string;
 let login: ReturnType<typeof createBrowserLogin>;
 const limit = { check: vi.fn(() => ({ allowed: true })), reset: vi.fn(), recordFailure: vi.fn() };
 const headers = { "x-forwarded-proto": "https", origin };
-async function start(extra: Record<string, unknown> = {}, oidc: Record<string, unknown> = {}) {
+async function start(
+  extra: Record<string, unknown> = {},
+  oidc: Record<string, unknown> = {},
+  policy?: Parameters<typeof createBrowserLogin>[1],
+) {
   server?.closeAllConnections();
   server?.close();
-  login = createBrowserLogin({ ...config, ...extra, oidc: { ...config.oidc, ...oidc } });
+  login = createBrowserLogin({ ...config, ...extra, oidc: { ...config.oidc, ...oidc } }, policy);
   server = createServer(async (req, res) => {
     req.headers.host = "login.example.test";
     if (
@@ -362,4 +366,34 @@ it("does not resurrect a session logged out while a refresh is in flight", async
 
 it("derives a secure phone endpoint from the configured origin", () => {
   expect(createBrowserLogin(config).mobileUrl).toBe("wss://login.example.test");
+});
+
+it("uses explicit native config session age and preserves file fallback", async () => {
+  await start({ sessionMaxAgeSeconds: 600 }, {}, { sessionMaxAgeSeconds: 3600 });
+  expect((await ldapLogin()).headers.get("set-cookie")).toContain("Max-Age=3600");
+  await start({ sessionMaxAgeSeconds: 600 }, {}, {});
+  expect((await ldapLogin()).headers.get("set-cookie")).toContain("Max-Age=600");
+});
+
+it("allows explicit false to override private file offline access and unset to inherit it", async () => {
+  await start(
+    { sessionMaxAgeSeconds: 600 },
+    { requestOfflineAccess: true },
+    { requestOfflineAccess: false },
+  );
+  expect((await oidcLogin({ claims: () => idToken(100), refresh_token: "r1" })).scope).toBe(
+    "openid",
+  );
+  await start({ sessionMaxAgeSeconds: 600 }, { requestOfflineAccess: true }, {});
+  expect((await oidcLogin({ claims: () => idToken(100), refresh_token: "r1" })).scope).toBe(
+    "openid offline_access",
+  );
+});
+
+it("keeps native login and logout forms same-origin while redirects withhold referrers", async () => {
+  for (const path of ["/auth/login", "/auth/logout"]) {
+    expect((await call(path)).headers.get("referrer-policy")).toBe("same-origin");
+  }
+  expect((await ldapLogin()).headers.get("referrer-policy")).toBe("no-referrer");
+  expect((await call("/auth/logout", { origin: "null" }, "")).status).toBe(403);
 });

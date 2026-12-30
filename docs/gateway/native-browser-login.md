@@ -41,6 +41,13 @@ refresh token. Paired devices have a separate revocation lifecycle.
 
 ## Session length
 
+Use the existing Settings → Infrastructure → Gateway → Auth → Native Browser Login fields
+(or `gateway.auth.browserLogin` in config). Set `sessionMaxAgeSeconds` and
+`requestOfflineAccess` there; the corresponding private-file settings are used when
+these fields are unset. Saving these settings requires a Gateway restart; current
+sessions end on restart. Issuer, credentials, and account mappings remain in the
+private login file. Neither setting changes unless explicitly configured.
+
 | Key                         | Type             | Default | Effect                                                                              |
 | --------------------------- | ---------------- | ------- | ----------------------------------------------------------------------------------- |
 | `sessionMaxAgeSeconds`      | positive integer | `900`   | Absolute maximum age of a browser session, counted from sign-in.                    |

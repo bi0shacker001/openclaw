@@ -259,6 +259,12 @@ const GatewayConfigObjectSchema = z
             exemptLoopback: z.boolean().optional(),
           })
           .optional(),
+        browserLogin: z
+          .strictObject({
+            sessionMaxAgeSeconds: z.number().int().positive().optional(),
+            requestOfflineAccess: z.boolean().optional(),
+          })
+          .optional(),
         trustedProxy: z
           .strictObject({
             userHeader: z.string().min(1, "userHeader is required for trusted-proxy mode"),

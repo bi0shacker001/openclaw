@@ -3,6 +3,8 @@ import { readFileSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { z } from "zod";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import type { GatewayAuthConfig } from "../config/types.gateway.js";
 import { readRequestBodyWithLimit } from "../infra/http-body.js";
 import type { AuthRateLimiter } from "./auth-rate-limit.js";
 
@@ -82,8 +84,16 @@ type Session = {
   refreshing?: boolean;
 };
 
-export function createBrowserLogin(input: unknown) {
-  const config = settings.parse(input);
+export function createBrowserLogin(input: unknown, policy?: GatewayAuthConfig["browserLogin"]) {
+  const file = settings.parse(input);
+  const config = {
+    ...file,
+    sessionMaxAgeSeconds: policy?.sessionMaxAgeSeconds ?? file.sessionMaxAgeSeconds,
+    oidc: file.oidc && {
+      ...file.oidc,
+      requestOfflineAccess: policy?.requestOfflineAccess ?? file.oidc.requestOfflineAccess,
+    },
+  };
   const origin = new URL(config.origin);
   const callback = new URL("/auth/callback", origin);
   const pending = new Map<
@@ -246,6 +256,9 @@ export function createBrowserLogin(input: unknown) {
       req.method === "GET" &&
       (path === "/" || path === "/auth/login" || path === "/auth/logout")
     ) {
+      // Browsers send Origin: null for form POSTs initiated by no-referrer documents.
+      // Same-origin preserves the POST origin and still withholds referrers from other sites.
+      res.setHeader("Referrer-Policy", "same-origin");
       res.setHeader("Content-Type", "text/html; charset=utf-8");
       res.setHeader(
         "Content-Security-Policy",
@@ -421,7 +434,10 @@ export function browserLogin() {
     if (!st.isFile() || (process.platform !== "win32" && (st.mode & 0o077) !== 0)) {
       return;
     }
-    return (instance ??= createBrowserLogin(JSON.parse(readFileSync(file, "utf8"))));
+    return (instance ??= createBrowserLogin(
+      JSON.parse(readFileSync(file, "utf8")),
+      getRuntimeConfigSnapshot()?.gateway?.auth?.browserLogin,
+    ));
   } catch {
     return undefined;
   }

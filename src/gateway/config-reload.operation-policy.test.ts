@@ -208,3 +208,10 @@ describe("Gateway operation policy reload", () => {
     },
   );
 });
+
+it.each(["sessionMaxAgeSeconds", "requestOfflineAccess"])(
+  "restarts native browser login on %s policy changes",
+  (key) => {
+    expect(buildGatewayReloadPlan([`gateway.auth.browserLogin.${key}`]).restartGateway).toBe(true);
+  },
+);
