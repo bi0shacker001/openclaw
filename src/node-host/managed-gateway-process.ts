@@ -1,9 +1,11 @@
 import os from "node:os";
+import { readProcessAncestry } from "@openclaw/proc-safe/identity";
 import { CLI_RESPAWN_PARENT_ENV } from "../../cli-parent-lifetime.mjs";
 import { isValidProfileName, normalizeProfileName } from "../cli/profile-name.js";
 import { resolveProfileStateDir } from "../cli/profile-utils.js";
 import { normalizePathForComparison, resolveConfigPath } from "../config/paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import type { GatewayLockIdentity } from "../infra/gateway-lock.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { MANAGED_GATEWAY_CHILD_ENV } from "../infra/managed-gateway-mode.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
@@ -127,6 +129,8 @@ export function buildManagedGatewayEnv(
 export type ManagedGatewayProcess = {
   /** Idempotent. SIGTERM to the process group, then SIGKILL after the bound. */
   stop: () => Promise<void>;
+  /** Existing native profile lock must belong to this spawned process. */
+  verifyServing: (signal: AbortSignal) => Promise<GatewayLockIdentity>;
 };
 
 export async function startManagedGatewayProcess(params: {
@@ -140,14 +144,15 @@ export async function startManagedGatewayProcess(params: {
   const invocation = (params.resolveInvocation ?? resolveCurrentOpenClawCliInvocation)([
     ...MANAGED_GATEWAY_RUN_ARGS,
   ]);
+  const childEnv = {
+    ...buildManagedGatewayEnv(params.env ?? process.env, params.launch),
+    ...invocation.env,
+  };
   const child = await spawnAndWait({
     argv: [invocation.command, ...invocation.args],
     options: {
       cwd: tryProcessCwd() ?? invocation.cwd,
-      env: {
-        ...buildManagedGatewayEnv(params.env ?? process.env, params.launch),
-        ...invocation.env,
-      },
+      env: childEnv,
       detached: shouldDetachChildForProcessTree(),
       stdio: ["ignore", "inherit", "inherit", "ipc"],
       windowsHide: true,
@@ -191,5 +196,21 @@ export async function startManagedGatewayProcess(params: {
     })();
     return stopPromise;
   };
-  return { stop };
+  const verifyServing = async (signal: AbortSignal) => {
+    if (stopRequested || child.exitCode !== null || child.signalCode !== null || !child.pid) {
+      throw new Error("Managed Gateway child is not serving");
+    }
+    const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
+    const owner = await readActiveGatewayLockIdentity({ env: childEnv, signal });
+    signal.throwIfAborted();
+    if (
+      !owner ||
+      (owner.pid !== child.pid &&
+        readProcessAncestry(owner.pid, { throughPid: child.pid })?.stoppedBy !== "through-pid")
+    ) {
+      throw new Error("Managed Gateway profile is not served by the commanded child process");
+    }
+    return owner;
+  };
+  return { stop, verifyServing };
 }

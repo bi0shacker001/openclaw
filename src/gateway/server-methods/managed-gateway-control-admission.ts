@@ -20,11 +20,25 @@ export function parseManagedGatewayControlParams(
   return { agentId: value.agentId, action: value.action };
 }
 
+export function parseManagedGatewaySessionsListParams(
+  value: unknown,
+): Pick<ManagedGatewayControlParams, "agentId"> | undefined {
+  if (
+    !isRecord(value) ||
+    Object.keys(value).length !== 1 ||
+    typeof value.agentId !== "string" ||
+    !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(value.agentId)
+  ) {
+    return;
+  }
+  return { agentId: value.agentId };
+}
+
 /** Reuse the existing signed managed transport and config binding; never a display-name selector. */
 export async function captureManagedGatewayControlAuthority(params: {
   nodeId: string;
   connId: string;
-  request: ManagedGatewayControlParams;
+  request: Pick<ManagedGatewayControlParams, "agentId">;
   getBindings: () => RequiredAgentDeviceBindings | undefined;
   transport: NodeWorkerSupervisorTransport;
   hasCurrentAuthority: () => boolean;

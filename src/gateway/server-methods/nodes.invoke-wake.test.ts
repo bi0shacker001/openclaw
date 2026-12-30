@@ -7,7 +7,10 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { NODE_MANAGED_GATEWAY_CONTROL_COMMAND } from "../../infra/node-commands.js";
+import {
+  NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
+  NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
+} from "../../infra/node-commands.js";
 import * as nodeInvokePluginPolicy from "../node-invoke-plugin-policy.js";
 import * as nodeRegistryPrivate from "../node-registry-private.js";
 import { NodeRegistry, type NodeInvokeResult } from "../node-registry.js";
@@ -887,10 +890,16 @@ describe("node.invoke APNs wake path", () => {
     },
   );
 
-  it.each(["allowed", "nonadmin", "unbound", "wrong-persona", "revoked-before-result"])(
-    "admits native managed Gateway lifecycle only through exact administrative binding: %s",
-    async (scenario) => {
-      const command = NODE_MANAGED_GATEWAY_CONTROL_COMMAND;
+  it.each(
+    (["allowed", "nonadmin", "unbound", "wrong-persona", "revoked-before-result"] as const).flatMap(
+      (scenario) => [
+        [scenario, NODE_MANAGED_GATEWAY_CONTROL_COMMAND, { agentId: "synthetic", action: "start" }],
+        [scenario, NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND, { agentId: "synthetic" }],
+      ],
+    ),
+  )(
+    "admits native managed Gateway commands only through exact administrative binding: %s %s",
+    async (scenario, command, commandParams) => {
       const nodeId = "managed-node";
       const config = {
         cloudWorkers: {
@@ -942,7 +951,7 @@ describe("node.invoke APNs wake path", () => {
           client: createOperatorClient({
             scopes: [scenario === "nonadmin" ? "operator.write" : "operator.admin"],
           }),
-          requestParams: { nodeId, command, params: { agentId: "synthetic", action: "start" } },
+          requestParams: { nodeId, command, params: commandParams },
         });
         expect(firstRespondCall(respond)[0]).toBe(scenario === "allowed");
         expect(nodeRegistry.invoke).toHaveBeenCalledTimes(
@@ -956,6 +965,26 @@ describe("node.invoke APNs wake path", () => {
       }
     },
   );
+
+  it.each([
+    { agentId: "synthetic", action: "status" },
+    { agentId: "synthetic", limit: 5 },
+    { agentId: "synthetic", profile: "other" },
+    {},
+  ])("rejects non-exact managed Gateway session discovery params %j", async (params) => {
+    const command = NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND;
+    const nodeRegistry = mockNode(
+      () => ({ nodeId: "managed-node", commands: [command], platform: "linux" }),
+      { ok: true, payloadJSON: "{}" },
+    );
+    const respond = await invokeNode({
+      nodeRegistry,
+      client: createOperatorClient({ scopes: ["operator.admin"] }),
+      requestParams: { nodeId: "managed-node", command, params },
+    });
+    expect(firstRespondCall(respond)[0]).toBe(false);
+    expect(nodeRegistry.invoke).not.toHaveBeenCalled();
+  });
 
   registerNodeInvokeUploadTests({ mocks, invokeNode });
 

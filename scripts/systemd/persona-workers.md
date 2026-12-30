@@ -141,5 +141,10 @@ this does not change plugin loading or command admission, and work queued
 elsewhere in the profile is neither recovered nor discarded until a normal
 Gateway runs that profile.
 This enables parent-commanded process lifecycle only; it does not yet provide
-parent session routing, remote delegation, resource sharing or a fully stripped
-down Gateway runtime.
+parent chat routing, remote delegation, resource sharing or a fully stripped
+down Gateway runtime. The existing `node.invoke` command
+`gateway.sessions.list.v1` accepts the exact bound `{ "agentId": "<agent>" }`
+and returns compact discovery metadata from the currently commanded child
+profile. It uses the child's native local Gateway authentication, does not
+copy session history, and refuses a child that is stopped or has lost its
+current parent binding.

@@ -15,6 +15,7 @@ import {
   isBrowserProxyNodeInvokeCommand,
   isPrivateNodeInvokeCommand,
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
+  NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
 } from "../../infra/node-commands.js";
 import { awaitWithinDeadline, ABSOLUTE_DEADLINE_EXPIRED } from "../../utils/absolute-deadline.js";
 import { computerRunOwner } from "../desktop/computer-owner.js";
@@ -37,6 +38,7 @@ import {
 import {
   captureManagedGatewayControlAuthority,
   parseManagedGatewayControlParams,
+  parseManagedGatewaySessionsListParams,
 } from "./managed-gateway-control-admission.js";
 import { buildNodeCommandRejectionHint } from "./node-command-rejection-hint.js";
 import { nodeInvokePolicy } from "./nodes-policy.js";
@@ -79,15 +81,22 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
     const nodeId = normalizeOptionalString(p.nodeId) ?? "";
     const command = normalizeOptionalString(p.command) ?? "";
     const sessionKey = normalizeOptionalString(p.sessionKey);
-    const managedGatewayCommand = command === NODE_MANAGED_GATEWAY_CONTROL_COMMAND;
-    const managedGatewayParams = managedGatewayCommand
-      ? parseManagedGatewayControlParams(p.params)
-      : undefined;
+    const managedGatewayCommand =
+      command === NODE_MANAGED_GATEWAY_CONTROL_COMMAND ||
+      command === NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND;
+    const managedGatewayParams =
+      command === NODE_MANAGED_GATEWAY_CONTROL_COMMAND
+        ? parseManagedGatewayControlParams(p.params)
+        : command === NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND
+          ? parseManagedGatewaySessionsListParams(p.params)
+          : undefined;
     if (managedGatewayCommand && !managedGatewayParams) {
       respondError(
         respond,
         ErrorCodes.INVALID_REQUEST,
-        "Managed Gateway control requires exact agentId and lifecycle action",
+        command === NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND
+          ? "Managed Gateway session discovery requires only the exact agentId"
+          : "Managed Gateway control requires exact agentId and lifecycle action",
       );
       return;
     }
