@@ -1,9 +1,15 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { Check } from "typebox/value";
+import { readCapabilityConsentErrorDetails } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
+import { PluginsInspectResultSchema } from "../../../../packages/gateway-protocol/src/schema/plugins.js";
+import type { ManagedGatewayPluginReview } from "../../../../src/node-host/managed-gateway-admin.js";
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
 import { registerDevicesEnglish } from "../../i18n/locales/en-devices.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
 import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { renderPluginConsentDialog as PluginConsentDialog } from "../plugins/consent-dialog.tsx";
+import "../../styles/plugins.css";
 import {
   MANAGED_GATEWAY_ADMIN_COMMAND,
   MANAGED_GATEWAY_LIFECYCLE_COMMAND,
@@ -26,7 +32,7 @@ const SECRET_INPUT_PROPS = {
   "data-lpignore": "true",
 } as const;
 
-type Notice = "done" | "failed" | "unconfirmed" | undefined;
+type Notice = "done" | "failed" | "unconfirmed" | "reviewUnavailable" | undefined;
 
 /**
  * Explicit-action panel for one exact managed subordinate Gateway. All local state; the page model
@@ -51,6 +57,9 @@ export function ManagedGatewayPanel(props: {
   const [plugins, setPlugins] = createSignal<{ mutationAllowed: boolean; list: ManagedPlugin[] }>();
   const [secrets, setSecrets] = createSignal<{ ownerId?: string; list: ManagedSecret[] }>();
   const [confirmDelete, setConfirmDelete] = createSignal<string>();
+  const [review, setReview] = createSignal<
+    ManagedGatewayPluginReview & { nodeId: string; agentId: string }
+  >();
   let generation = 0;
   onCleanup(() => {
     generation += 1;
@@ -77,6 +86,7 @@ export function ManagedGatewayPanel(props: {
   }
 
   async function terminal(open: () => Promise<boolean>) {
+    setReview(undefined);
     if (busy()) {
       return;
     }
@@ -102,6 +112,7 @@ export function ManagedGatewayPanel(props: {
     action: "start" | "stop" | "status" | "setSharedRoot",
     root?: string | null,
   ) {
+    setReview(undefined);
     const payload = await run({
       nodeId: props.nodeId,
       agentId: props.agentId,
@@ -151,6 +162,7 @@ export function ManagedGatewayPanel(props: {
   }
 
   async function refresh() {
+    setReview(undefined);
     setPlugins(undefined);
     setSecrets(undefined);
     setConfirmDelete(undefined);
@@ -178,7 +190,34 @@ export function ManagedGatewayPanel(props: {
       | "secrets.store.delete",
     params: Record<string, unknown>,
   ): Promise<boolean> {
+    const selected = { nodeId: props.nodeId, agentId: props.agentId };
     const payload = await admin(operation, params);
+    if (props.nodeId !== selected.nodeId || props.agentId !== selected.agentId) return false;
+    if (operation === "plugins.update" && isRecord(payload) && payload.ok === false) {
+      const incoming = payload.review;
+      if (isRecord(incoming)) {
+        const details = readCapabilityConsentErrorDetails(incoming.details);
+        const inspection = incoming.inspection;
+        if (
+          details &&
+          details.pluginId === params.pluginId &&
+          Check(PluginsInspectResultSchema, inspection) &&
+          inspection.plugin.id === details.pluginId &&
+          inspection.reviewToken === details.reviewToken
+        ) {
+          setReview({ details, inspection, ...selected });
+          return false;
+        }
+      }
+      if (payload.reviewUnavailable === true || incoming !== undefined) {
+        // The child explicitly refused the update before installing it; do not
+        // misreport that native review requirement as an uncertain mutation.
+        setReview(undefined);
+        setNotice("reviewUnavailable");
+        return false;
+      }
+    }
+    setReview(undefined);
     if (!isRecord(payload) || payload.ok !== true) {
       if (operation.startsWith("plugins.")) {
         setPlugins(undefined);
@@ -233,7 +272,9 @@ export function ManagedGatewayPanel(props: {
           <Show when={notice()}>
             {(current) => (
               <span class="settings-row__desc" role="alert">
-                {t(`devices.managedGateway.${current()}`)}
+                {current() === "reviewUnavailable"
+                  ? `${t("pluginConsent.reviewRequired")}. ${t("pluginConsent.fallback")}`
+                  : t(`devices.managedGateway.${current()}`)}
               </span>
             )}
           </Show>
@@ -316,6 +357,61 @@ export function ManagedGatewayPanel(props: {
               void mutate("plugins.setEnabled", { pluginId: plugin.id, enabled: !plugin.enabled })
             }
             onUpdate={(plugin) => void mutate("plugins.update", { pluginId: plugin.id })}
+          />
+        )}
+      </Show>
+      <Show
+        when={
+          props.admin &&
+          started() &&
+          review()?.nodeId === props.nodeId &&
+          review()?.agentId === props.agentId
+            ? review()
+            : undefined
+        }
+        keyed
+      >
+        {(current) => (
+          <PluginConsentDialog
+            consent={{
+              intent: {
+                kind: "update",
+                pluginId: current.details.pluginId,
+                rowKey: current.details.pluginId,
+              },
+              pluginId: current.details.pluginId,
+              fallback: {
+                name: current.inspection.plugin.name,
+                version: current.inspection.plugin.version,
+              },
+              details: current.details,
+            }}
+            inspection={current.inspection}
+            inspectionRead={null}
+            loading={false}
+            error={null}
+            canMutate={props.admin && started()}
+            mutationBlockedReason={null}
+            busy={busy()}
+            onCancel={() => setReview(undefined)}
+            onRetry={() => setReview(undefined)}
+            onConfirm={() => {
+              // Only an explicit click on the existing native review dialog
+              // sends the exact token to the same selected child's update.
+              if (
+                busy() ||
+                !props.admin ||
+                !started() ||
+                review() !== current ||
+                current.nodeId !== props.nodeId ||
+                current.agentId !== props.agentId
+              )
+                return;
+              void mutate("plugins.update", {
+                pluginId: current.details.pluginId,
+                acknowledgeCapabilities: { reviewToken: current.details.reviewToken },
+              });
+            }}
           />
         )}
       </Show>
