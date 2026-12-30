@@ -11,9 +11,11 @@ export type ManagedGatewayAction = "start" | "stop" | "status";
 export type ManagedGatewayControl = {
   parentConnected(): void;
   parentDisconnected(): Promise<void>;
-  request(action: ManagedGatewayAction): Promise<{ state: ManagedGatewayState }>;
+  request(
+    action: ManagedGatewayAction,
+  ): Promise<{ state: ManagedGatewayState; sharedRoot?: string }>;
   /**
-   * Runs a short read against the already-started child. Never starts it. The signal aborts and the
+   * Runs a native request against the already-started child. Never starts it. The signal aborts and the
    * result is discarded if the parent connection, the child process or its generation changes.
    */
   query<T>(run: (signal: AbortSignal, port: number) => Promise<T>): Promise<T>;
@@ -146,7 +148,10 @@ export function createManagedGatewayControl(params: {
     },
     async request(action) {
       if (action === "status") {
-        return { state };
+        return {
+          state,
+          ...(params.launch.sharedRoot ? { sharedRoot: params.launch.sharedRoot } : {}),
+        };
       }
       if (action === "stop") {
         await enqueue(stopCurrent);

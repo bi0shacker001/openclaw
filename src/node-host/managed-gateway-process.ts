@@ -7,6 +7,7 @@ import { normalizePathForComparison, resolveConfigPath } from "../config/paths.j
 import { resolveStateDir } from "../config/state-dir.js";
 import type { GatewayLockIdentity } from "../infra/gateway-lock.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
+import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { MANAGED_GATEWAY_CHILD_ENV } from "../infra/managed-gateway-mode.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
@@ -16,6 +17,10 @@ import {
 } from "../process/child-process-tree.js";
 import { spawnAndWait } from "../process/spawn-utils.js";
 import { settlesWithin } from "../shared/settle-within.js";
+import {
+  MANAGED_GATEWAY_SHARED_ROOT_ENV,
+  resolveManagedGatewaySharedRoot,
+} from "./managed-gateway-shared-root.js";
 import { readPersonaWorker } from "./persona-worker.js";
 
 /** Set by the node service definition only; never a user-facing flag. */
@@ -34,6 +39,7 @@ export const MANAGED_GATEWAY_RUN_ARGS = [
 // Parent identity overrides the subordinate must never inherit. It selects its own profile.
 const CLEARED_ENV_KEYS = [
   MANAGED_GATEWAY_PROFILE_ENV,
+  MANAGED_GATEWAY_SHARED_ROOT_ENV,
   "OPENCLAW_STATE_DIR",
   "OPENCLAW_CONFIG_PATH",
   "OPENCLAW_AGENT_DIR",
@@ -59,7 +65,7 @@ const CLEARED_ENV_KEYS = [
   MANAGED_GATEWAY_CHILD_ENV,
 ] as const;
 
-export type ManagedGatewayLaunch = { profile: string };
+export type ManagedGatewayLaunch = { profile: string; sharedRoot?: string };
 
 /**
  * Returns undefined when the node did not opt in. Throws when the opt-in is present but the node
@@ -95,7 +101,16 @@ export function resolveManagedGatewayLaunch(
       `${MANAGED_GATEWAY_PROFILE_ENV} must differ from the node's own profile, state and config`,
     );
   }
-  return { profile: raw };
+  const sharedRoot = resolveManagedGatewaySharedRoot({
+    env,
+    privatePaths: [
+      resolveRequiredHomeDir(env, homedir),
+      resolveStateDir(env, homedir),
+      profileState,
+      ...(env.OPENCLAW_PERSONA_WORKSPACE ? [env.OPENCLAW_PERSONA_WORKSPACE] : []),
+    ],
+  });
+  return { profile: raw, ...(sharedRoot ? { sharedRoot } : {}) };
 }
 
 export function buildManagedGatewayEnv(
@@ -113,6 +128,7 @@ export function buildManagedGatewayEnv(
     }
   }
   env.OPENCLAW_PROFILE = launch.profile;
+  if (launch.sharedRoot) env[MANAGED_GATEWAY_SHARED_ROOT_ENV] = launch.sharedRoot;
   // The existing node package owns restart and update; the subordinate must not self-update/respawn.
   env.OPENCLAW_NO_AUTO_UPDATE = "1";
   env.OPENCLAW_NO_RESPAWN = "1";

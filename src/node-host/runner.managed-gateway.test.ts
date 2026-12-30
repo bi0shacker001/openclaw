@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  NODE_MANAGED_GATEWAY_ADMIN_COMMAND,
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
   NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
 } from "../infra/node-commands.js";
@@ -16,8 +17,12 @@ const gateway = vi.hoisted(() => ({
   stop: vi.fn(async () => {}),
   start: vi.fn(),
   list: vi.fn(),
+  rpc: vi.fn(),
 }));
-vi.mock("./managed-gateway-sessions.js", () => ({ listManagedGatewaySessions: gateway.list }));
+vi.mock("./managed-gateway-sessions.js", () => ({
+  listManagedGatewaySessions: gateway.list,
+  callManagedGatewayLocalRpc: gateway.rpc,
+}));
 vi.mock("./managed-gateway-process.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./managed-gateway-process.js")>()),
   startManagedGatewayProcess: gateway.start,
@@ -60,19 +65,29 @@ function invokeSessions(options: Parameters<typeof receiveHello>[0], agentId = "
     },
   } as never);
 }
+function invokeAdmin(options: Parameters<typeof receiveHello>[0], agentId = "synthetic") {
+  options?.onEvent?.({
+    event: "node.invoke.request",
+    payload: {
+      id: `admin-${agentId}`,
+      nodeId: "node-test",
+      command: NODE_MANAGED_GATEWAY_ADMIN_COMMAND,
+      paramsJSON: JSON.stringify({ agentId, operation: "plugins.list", params: {} }),
+    },
+  } as never);
+}
 describe("native node runner parent-controlled managed Gateway", () => {
   beforeEach(() => {
     resetRunnerTestState();
     mocks.useFakeRuntime = true;
     gateway.readPersona.mockReset().mockReturnValue(undefined);
     gateway.stop.mockReset().mockResolvedValue(undefined);
-    gateway.start
-      .mockReset()
-      .mockResolvedValue({
-        stop: gateway.stop,
-        verifyServing: async () => ({ pid: 123, createdAt: "fixture-time", port: 19123 }),
-      });
+    gateway.start.mockReset().mockResolvedValue({
+      stop: gateway.stop,
+      verifyServing: async () => ({ pid: 123, createdAt: "fixture-time", port: 19123 }),
+    });
     gateway.list.mockReset();
+    gateway.rpc.mockReset();
   });
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -219,6 +234,54 @@ describe("native node runner parent-controlled managed Gateway", () => {
         ).toHaveLength(2),
       );
       expect(gateway.list).not.toHaveBeenCalled();
+    });
+  });
+
+  it("uses exact native admin route only on a parent-started bound managed child", async () => {
+    stubManagedProfile();
+    mocks.nodeHostCommands = [
+      NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
+      NODE_MANAGED_GATEWAY_ADMIN_COMMAND,
+    ];
+    gateway.rpc.mockResolvedValue({ mutationAllowed: true, diagnostics: [], plugins: [] });
+    await withReadyNodeHost(async ({ options, client }) => {
+      receiveHello(options);
+      invokeAdmin(options);
+      await vi.waitFor(() =>
+        expect(client.request).toHaveBeenCalledWith(
+          "node.invoke.result",
+          expect.objectContaining({ ok: false }),
+        ),
+      );
+      expect(gateway.rpc).not.toHaveBeenCalled();
+      expect(gateway.start).not.toHaveBeenCalled();
+      invoke(options, "start");
+      await vi.waitFor(() => expect(gateway.start).toHaveBeenCalledOnce());
+      invokeAdmin(options, "wrong");
+      invokeAdmin(options);
+      await vi.waitFor(() => expect(gateway.rpc).toHaveBeenCalledOnce());
+      expect(gateway.rpc.mock.calls[0]![0]).toMatchObject({
+        method: "plugins.list",
+        rpcParams: { runtimeVersion: true, updateActions: true },
+        launch: { profile: "managed" },
+        expectedServingPort: 19123,
+        useStdin: true,
+        admin: true,
+      });
+      await vi.waitFor(() =>
+        expect(client.request).toHaveBeenCalledWith(
+          "node.invoke.result",
+          expect.objectContaining({
+            ok: true,
+            payloadJSON: JSON.stringify({
+              agentId: "synthetic",
+              operation: "plugins.list",
+              mutationAllowed: true,
+              plugins: [],
+            }),
+          }),
+        ),
+      );
     });
   });
 

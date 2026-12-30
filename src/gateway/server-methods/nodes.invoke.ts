@@ -14,9 +14,11 @@ import {
   isAdminOnlyNodeInvokeCommand,
   isBrowserProxyNodeInvokeCommand,
   isPrivateNodeInvokeCommand,
+  NODE_MANAGED_GATEWAY_ADMIN_COMMAND,
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
   NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
 } from "../../infra/node-commands.js";
+import { parseManagedGatewayAdminRequest } from "../../node-host/managed-gateway-admin.js";
 import { awaitWithinDeadline, ABSOLUTE_DEADLINE_EXPIRED } from "../../utils/absolute-deadline.js";
 import { computerRunOwner } from "../desktop/computer-owner.js";
 import { getNodeDesktopService } from "../desktop/node-source-context.js";
@@ -83,13 +85,23 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
     const sessionKey = normalizeOptionalString(p.sessionKey);
     const managedGatewayCommand =
       command === NODE_MANAGED_GATEWAY_CONTROL_COMMAND ||
-      command === NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND;
+      command === NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND ||
+      command === NODE_MANAGED_GATEWAY_ADMIN_COMMAND;
+    let managedAdminParams: { agentId: string } | undefined;
+    if (command === NODE_MANAGED_GATEWAY_ADMIN_COMMAND) {
+      try {
+        managedAdminParams = parseManagedGatewayAdminRequest(p.params);
+      } catch {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, "Invalid managed Gateway admin request");
+        return;
+      }
+    }
     const managedGatewayParams =
       command === NODE_MANAGED_GATEWAY_CONTROL_COMMAND
         ? parseManagedGatewayControlParams(p.params)
         : command === NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND
           ? parseManagedGatewaySessionsListParams(p.params)
-          : undefined;
+          : managedAdminParams;
     if (managedGatewayCommand && !managedGatewayParams) {
       respondError(
         respond,

@@ -8,6 +8,7 @@ import { createOperationalRunInstanceRef } from "../../agents/admitted-run-conte
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  NODE_MANAGED_GATEWAY_ADMIN_COMMAND,
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
   NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
 } from "../../infra/node-commands.js";
@@ -895,6 +896,11 @@ describe("node.invoke APNs wake path", () => {
       (scenario) => [
         [scenario, NODE_MANAGED_GATEWAY_CONTROL_COMMAND, { agentId: "synthetic", action: "start" }],
         [scenario, NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND, { agentId: "synthetic" }],
+        [
+          scenario,
+          NODE_MANAGED_GATEWAY_ADMIN_COMMAND,
+          { agentId: "synthetic", operation: "plugins.list", params: {} },
+        ],
       ],
     ),
   )(
