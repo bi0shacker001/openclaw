@@ -5,6 +5,21 @@ export const FORK_DEV_METADATA_REF = "omw/dev-qualified";
 const shaPattern = /^[0-9a-f]{40}$/u;
 const digestPattern = /^[0-9a-f]{64}$/u;
 
+export type ForkDevSourcePin = { metadataCommit: string; sourceCommit: string };
+
+export function parseForkDevSourcePin(value: unknown): ForkDevSourcePin | null {
+  if (typeof value !== "object" || value === null) {
+    return null;
+  }
+  const { metadataCommit, sourceCommit } = value as Partial<ForkDevSourcePin>;
+  return typeof metadataCommit === "string" &&
+    shaPattern.test(metadataCommit) &&
+    typeof sourceCommit === "string" &&
+    shaPattern.test(sourceCommit)
+    ? { metadataCommit, sourceCommit }
+    : null;
+}
+
 export type ForkDevQualification = {
   sourceCommit: string;
   sourceVersion: string;
@@ -43,8 +58,13 @@ export function parseForkDevQualification(value: unknown): ForkDevQualification 
 
 export async function readForkDevQualification(
   signal?: AbortSignal,
-): Promise<ForkDevQualification> {
-  const base = `https://api.github.com/repos/${FORK_REPOSITORY}/git`;
+  pin?: ForkDevSourcePin,
+): Promise<ForkDevQualification & { metadataCommit: string }> {
+  const requested = pin ? parseForkDevSourcePin(pin) : null;
+  if (pin && !requested) {
+    throw new Error("Invalid fork Dev source pin");
+  }
+  const base = `https://api.github.com/repos/${FORK_REPOSITORY}`;
   const timeout = AbortSignal.timeout(15_000);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const read = async (suffix: string): Promise<unknown> => {
@@ -54,7 +74,7 @@ export async function readForkDevQualification(
     }
     return response.json();
   };
-  const ref = (await read(`/ref/heads/${FORK_DEV_METADATA_REF}`)) as {
+  const ref = (await read(`/git/ref/heads/${FORK_DEV_METADATA_REF}`)) as {
     ref?: string;
     object?: { type?: string; sha?: string };
   };
@@ -66,9 +86,28 @@ export async function readForkDevQualification(
   ) {
     throw new Error("Invalid fork Dev qualification ref");
   }
-  const commit = (await read(`/commits/${ref.object.sha}`)) as { sha?: string; message?: string };
-  if (commit?.sha !== ref.object.sha || typeof commit.message !== "string") {
+  const metadataCommit = requested?.metadataCommit ?? ref.object.sha;
+  if (metadataCommit !== ref.object.sha) {
+    const comparison = (await read(
+      `/compare/${metadataCommit}...${ref.object.sha}?per_page=1`,
+    )) as {
+      status?: string;
+      merge_base_commit?: { sha?: string };
+    };
+    if (comparison?.status !== "ahead" || comparison.merge_base_commit?.sha !== metadataCommit) {
+      throw new Error("Fork Dev qualification pin is not in the native qualification history");
+    }
+  }
+  const commit = (await read(`/git/commits/${metadataCommit}`)) as {
+    sha?: string;
+    message?: string;
+  };
+  if (commit?.sha !== metadataCommit || typeof commit.message !== "string") {
     throw new Error("Invalid fork Dev qualification commit");
   }
-  return parseForkDevQualification(JSON.parse(commit.message));
+  const qualification = parseForkDevQualification(JSON.parse(commit.message));
+  if (requested && qualification.sourceCommit !== requested.sourceCommit) {
+    throw new Error("Fork Dev qualification pin does not match its source commit");
+  }
+  return { ...qualification, metadataCommit };
 }

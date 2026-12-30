@@ -10,6 +10,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { parseForkDevSourcePin, type ForkDevSourcePin } from "../infra/fork-dev.js";
 import { isForkVersion, usesForkFeed } from "../infra/fork-release.js";
 import {
   compareOpenClawReleaseVersions,
@@ -125,7 +126,7 @@ export type NodeHostAutoUpdater = {
    * Update as soon as the node is idle, joining a request that is still running. Returns the ID
    * its statuses carry, or undefined once a restart is under way.
    */
-  request: (targetVersion?: string) => string | undefined;
+  request: (targetVersion?: string, devSource?: ForkDevSourcePin) => string | undefined;
   /** Report how a requested restart ended. */
   reportOutcome: (status: NodeUpdateStatus) => void;
 };
@@ -145,7 +146,9 @@ export function startNodeHostAutoUpdate(params: {
   const stateDir = resolveStateDir(env);
   const configIO = createConfigIO({ env, observe: false, pluginValidation: "skip" });
   let pending: (PreparedNodeRuntimeUpdate & { channel: UpdateChannel }) | undefined;
-  let requested: { requestId: string; targetVersion?: string } | undefined;
+  let requested:
+    | { requestId: string; targetVersion?: string; devSource?: ForkDevSourcePin }
+    | undefined;
   let attempted: string | undefined;
   let unavailable: string | undefined;
   let unconfirmed: NodeUpdateStatus | undefined;
@@ -209,7 +212,9 @@ export function startNodeHostAutoUpdate(params: {
           ? "update.checkOnStart is false"
           : [env.OPENCLAW_NO_AUTO_UPDATE, env.OPENCLAW_NO_RESPAWN].some(isTruthyEnvValue)
             ? "OPENCLAW_NO_AUTO_UPDATE or OPENCLAW_NO_RESPAWN is set"
-            : channel !== "stable" && channel !== "beta"
+            : channel !== "stable" &&
+                channel !== "beta" &&
+                !(params.managed && usesForkFeed() && channel === "dev")
               ? `the ${channel} update channel is not supported`
               : undefined;
     return { disabledBy, channel };
@@ -243,7 +248,7 @@ export function startNodeHostAutoUpdate(params: {
       if (!preferred || !isNewer(preferred)) {
         throw new Error("Managed node updates require a newer exact Gateway version.");
       }
-      if ((channel === "stable" || channel === "beta") && usesForkFeed()) {
+      if (usesForkFeed()) {
         if (!isForkVersion(preferred)) {
           throw new Error("The gateway requested a different update source.");
         }
@@ -387,6 +392,7 @@ export function startNodeHostAutoUpdate(params: {
       targetVersion,
       stateDir,
       signal,
+      ...(request?.devSource ? { devSource: request.devSource } : {}),
     });
     signal.throwIfAborted();
     if (params.managed && candidate.version !== targetVersion) {
@@ -474,19 +480,35 @@ export function startNodeHostAutoUpdate(params: {
       sendUnconfirmed();
       sleeping?.abort();
     },
-    request: (targetVersion) => {
-      if (handedOff || signal.aborted || (params.managed && !targetVersion)) {
+    request: (targetVersion, devSource) => {
+      const pin = devSource ? parseForkDevSourcePin(devSource) : null;
+      if (
+        handedOff ||
+        signal.aborted ||
+        (params.managed && !targetVersion) ||
+        (devSource &&
+          (!params.managed ||
+            !usesForkFeed() ||
+            !pin ||
+            !targetVersion ||
+            !isForkVersion(targetVersion)))
+      ) {
         return undefined;
       }
       if (requested) {
-        if (params.managed && requested.targetVersion !== targetVersion) {
+        if (
+          params.managed &&
+          (requested.targetVersion !== targetVersion ||
+            requested.devSource?.metadataCommit !== pin?.metadataCommit ||
+            requested.devSource?.sourceCommit !== pin?.sourceCommit)
+        ) {
           return undefined;
         }
         sendUnconfirmed();
         return requested.requestId;
       }
       const requestId = randomUUID();
-      requested = { requestId, targetVersion };
+      requested = { requestId, targetVersion, ...(pin ? { devSource: pin } : {}) };
       if (unavailable) {
         reportRequest("failed", { reason: unavailable });
       } else {

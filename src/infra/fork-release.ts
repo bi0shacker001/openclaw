@@ -116,6 +116,34 @@ export async function forkRelease(
   return validateForkRelease(bridge, channel);
 }
 
+/** The one regular legacy release that installed the modern-name updater. */
+export async function readForkCompatibilityBridge(signal?: AbortSignal) {
+  // A managed node may be offline for many Beta builds. Keep the original
+  // marked bridge reachable even after it leaves the first release page.
+  for (let page = 1; ; page++) {
+    signal?.throwIfAborted();
+    const records = await readForkReleaseFeed(`?per_page=100&page=${page}`, signal);
+    if (!Array.isArray(records)) {
+      throw new Error("Invalid fork compatibility bridge feed");
+    }
+    const bridge = (records as ForkReleaseRecord[]).find(
+      (record) =>
+        record?.draft === false &&
+        record.prerelease === false &&
+        typeof record.tag_name === "string" &&
+        parseForkVersion(record.tag_name.slice(1))?.legacy === true &&
+        typeof record.body === "string" &&
+        record.body.includes("OMW updater compatibility bridge"),
+    );
+    if (bridge) {
+      return validateForkRelease(bridge, "stable").version;
+    }
+    if (records.length < 100) {
+      throw new Error("The OMW updater compatibility bridge is unavailable.");
+    }
+  }
+}
+
 export async function verifyForkArchive(file: string, digest: string) {
   const check = createHash("sha256");
   const integrity = createHash("sha512");

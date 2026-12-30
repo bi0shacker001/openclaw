@@ -8,6 +8,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { withUpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import type { ForkDevSourcePin } from "../infra/fork-dev.js";
 import { downloadForkPackage, isForkVersion, usesForkFeed } from "../infra/fork-release.js";
 import { parseForkVersion } from "../infra/fork-version.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
@@ -51,6 +52,10 @@ import {
   assertNodeRuntimeUpdateCompatible,
   readNodeRuntimeUpdateManifest,
 } from "./auto-update-compatibility.js";
+import {
+  assertInstalledNodeDevSource,
+  prepareNodeDevSourcePackage,
+} from "./auto-update-dev-source.js";
 
 export type PreparedNodeRuntimeUpdate = {
   runtimeRoot: string;
@@ -64,10 +69,26 @@ type NodeUpdateParams = {
   targetVersion: string;
   stateDir: string;
   signal?: AbortSignal;
+  devSource?: ForkDevSourcePin;
 };
 export async function prepareNodeRuntimeUpdate(
   params: NodeUpdateParams,
 ): Promise<PreparedNodeRuntimeUpdate> {
+  if (params.devSource) {
+    const devSource = params.devSource;
+    if (!usesForkFeed() || !isForkVersion(params.targetVersion)) {
+      throw new Error("Dev source updates require an OMW fork node and fork release version.");
+    }
+    return withInstallWorkspace("openclaw-node-dev-", async (workspace) => {
+      const fork = await prepareNodeDevSourcePackage({
+        workspace,
+        pin: devSource,
+        targetVersion: params.targetVersion,
+        signal: params.signal,
+      });
+      return prepareRuntime(params, fork);
+    });
+  }
   if (usesForkFeed()) {
     if (!isForkVersion(params.targetVersion)) {
       throw new Error("The requested update is not an OMW fork release.");
@@ -173,6 +194,9 @@ async function prepareRuntime(
       throw new Error(errors.join("; "));
     }
     await readNodeRuntimeUpdateManifest(packageRoot);
+    if (params.devSource) {
+      await assertInstalledNodeDevSource(packageRoot, params.devSource, version);
+    }
   };
   const prepareGeneration = async (
     generationRoot: string,
@@ -411,6 +435,9 @@ async function prepareRuntime(
             const candidate = await readNodeRuntimeUpdateManifest(candidateRoot);
             if (candidate.version !== version) {
               throw new Error("Node auto-update installed an unexpected package version.");
+            }
+            if (params.devSource) {
+              await assertInstalledNodeDevSource(candidateRoot, params.devSource, version);
             }
             await assertNodeRuntimeUpdateCompatible({ ...params, packageRoot: candidateRoot });
             assertCurrent();

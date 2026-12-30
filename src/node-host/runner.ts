@@ -21,6 +21,7 @@ import {
 import { isTruthyEnvValue } from "../infra/env.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { parseForkDevSourcePin } from "../infra/fork-dev.js";
 import { getMachineDisplayName } from "../infra/machine-name.js";
 import {
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
@@ -728,10 +729,21 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
 
   async function requestUpdate(frame: NodeInvokeRequestPayload): Promise<void> {
     const responder = createNodeInvokeResponder(client, frame);
-    const targetVersion = safeParseJsonRecord(frame.paramsJSON ?? "")?.targetVersion;
-    const requestId = autoUpdater?.request(
-      typeof targetVersion === "string" ? targetVersion : undefined,
-    );
+    const payload = safeParseJsonRecord(frame.paramsJSON ?? "");
+    const targetVersion = payload?.targetVersion;
+    const devSource =
+      payload?.devSource === undefined ? undefined : parseForkDevSourcePin(payload.devSource);
+    if (payload?.devSource !== undefined && (!devSource || !activeRuntime.managedWorker)) {
+      await responder.error(
+        "INVALID_REQUEST",
+        "A fork Dev source pin requires an exact managed node update.",
+      );
+      return;
+    }
+    const target = typeof targetVersion === "string" ? targetVersion : undefined;
+    const requestId = devSource
+      ? autoUpdater?.request(target, devSource)
+      : autoUpdater?.request(target);
     if (requestId) {
       await responder.json({ requestId });
     } else {

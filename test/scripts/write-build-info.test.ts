@@ -129,3 +129,37 @@ it("stamps the qualified fork Dev version without editing the checked-out packag
     }),
   ).toThrow("does not match");
 });
+
+it("retains an exact immutable Dev qualification in source or locally packaged build metadata", () => {
+  const rootDir = createPackage();
+  const manifest = path.join(rootDir, "package.json");
+  const packageVersion = "2026.12.24-beta.3";
+  const forkVersion = packageVersion + ".omw.34";
+  const pointer = "b".repeat(40);
+  fs.writeFileSync(manifest, JSON.stringify({ version: packageVersion }));
+  const env = {
+    GIT_COMMIT: sha,
+    OPENCLAW_FORK_DEV_VERSION: forkVersion,
+    OPENCLAW_FORK_DEV_QUALIFICATION_SHA: pointer,
+  };
+  expect(resolveBuildInfo({ rootDir, env, execFileSync: unavailableGit })).toMatchObject({
+    version: forkVersion,
+    commit: sha,
+    forkDevQualification: pointer,
+  });
+  fs.writeFileSync(manifest, JSON.stringify({ version: forkVersion }));
+  expect(
+    resolveBuildInfo({
+      rootDir,
+      env: { GIT_COMMIT: sha, OPENCLAW_FORK_DEV_QUALIFICATION_SHA: pointer },
+      execFileSync: unavailableGit,
+    }),
+  ).toMatchObject({ version: forkVersion, commit: sha, forkDevQualification: pointer });
+  expect(() =>
+    resolveBuildInfo({
+      rootDir,
+      env: { GIT_COMMIT: sha, OPENCLAW_FORK_DEV_QUALIFICATION_SHA: "main" },
+      execFileSync: unavailableGit,
+    }),
+  ).toThrow("exact source commit");
+});

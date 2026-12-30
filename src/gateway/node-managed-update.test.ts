@@ -39,6 +39,7 @@ function createHarness(initial: { workerType?: "managed" | "persona" } = {}) {
   });
   type RequestUpdate = Parameters<typeof createManagedNodeVersionAligner>[0]["requestUpdate"];
   const canRequestUpdate = vi.fn(() => true);
+  const resolveCompatibilityBridge = vi.fn(async () => "2026.12.24-omw.33");
   const align = createManagedNodeVersionAligner({
     getProof: async () =>
       node.online
@@ -53,6 +54,7 @@ function createHarness(initial: { workerType?: "managed" | "persona" } = {}) {
     readVersion: (_nodeId, connId) =>
       node.online && node.connId === connId ? node.version : undefined,
     canRequestUpdate,
+    resolveCompatibilityBridge,
     requestUpdate,
     readStatus: () => status,
     subscribe: (_nodeId, onChange) => {
@@ -84,6 +86,7 @@ function createHarness(initial: { workerType?: "managed" | "persona" } = {}) {
     requestIssued,
     requestUpdate,
     canRequestUpdate,
+    resolveCompatibilityBridge,
     setStatus,
     reconnect,
     done,
@@ -105,9 +108,9 @@ describe("managed node version alignment", () => {
     const ordinary = createHarness({ workerType: "persona" });
     await expect(ordinary.run()).rejects.toThrow(/mismatch/);
     const other = createHarness();
-    await expect(
-      other.run({ persona: { ...persona, workspacePath: "/other" } }),
-    ).rejects.toThrow(/mismatch/);
+    await expect(other.run({ persona: { ...persona, workspacePath: "/other" } })).rejects.toThrow(
+      /mismatch/,
+    );
     for (const h of [offline, ordinary, other]) {
       expect(h.requestUpdate).not.toHaveBeenCalled();
     }
@@ -263,13 +266,15 @@ describe("managed node version alignment", () => {
       issued();
       return new Promise<NodeInvokeResult>((resolve) => (finish = resolve));
     });
-    const outcome = expect(h.run({
-      assertCurrent: () => {
-        if (!current) {
-          throw new Error("authority changed");
-        }
-      },
-    })).rejects.toThrow(/did not accept.*authority changed/);
+    const outcome = expect(
+      h.run({
+        assertCurrent: () => {
+          if (!current) {
+            throw new Error("authority changed");
+          }
+        },
+      }),
+    ).rejects.toThrow(/did not accept.*authority changed/);
     await ready;
     expect(authorize()).toBe(true);
     current = false;
@@ -306,4 +311,56 @@ describe("managed node version alignment", () => {
     h.setStatus(h.done);
     await outcome;
   });
+});
+
+const BRIDGE = "2026.12.24-omw.33";
+const MODERN = "2026.12.24-beta.3.omw.34";
+const DEV_PIN = { metadataCommit: "a".repeat(40), sourceCommit: "b".repeat(40) };
+
+it("coalesces an old managed node's bridge and final exact Dev source update", async () => {
+  const h = createHarness();
+  h.node.version = "2026.12.24-omw.32";
+  h.requestUpdate
+    .mockResolvedValueOnce({ ok: true, payloadJSON: JSON.stringify({ requestId: "bridge" }) })
+    .mockResolvedValueOnce({ ok: true, payloadJSON: JSON.stringify({ requestId: "final" }) });
+  const first = h.run({ targetVersion: MODERN, devSource: DEV_PIN });
+  await vi.waitFor(() => expect(h.requestUpdate).toHaveBeenCalledTimes(1));
+  expect(h.requestUpdate.mock.calls[0]?.[0]).toMatchObject({
+    targetVersion: BRIDGE,
+    connId: "conn-1",
+  });
+  expect(h.requestUpdate.mock.calls[0]?.[0]).not.toHaveProperty("devSource");
+  h.node.online = false;
+  const joined = h.run({ targetVersion: MODERN, devSource: DEV_PIN });
+  h.node.online = true;
+  h.reconnect({ version: BRIDGE });
+  h.setStatus({ requestId: "bridge", phase: "done", targetVersion: BRIDGE });
+  await vi.waitFor(() => expect(h.requestUpdate).toHaveBeenCalledTimes(2));
+  expect(h.requestUpdate.mock.calls[1]?.[0]).toMatchObject({
+    targetVersion: MODERN,
+    connId: "conn-2",
+    devSource: DEV_PIN,
+  });
+  h.reconnect({ version: MODERN, connId: "conn-3" });
+  h.setStatus({ requestId: "final", phase: "done", targetVersion: MODERN });
+  await Promise.all([first, joined]);
+  expect(h.resolveCompatibilityBridge).toHaveBeenCalledTimes(1);
+  expect(h.requestUpdate).toHaveBeenCalledTimes(2);
+});
+
+it("never dispatches the final modern update after the bridge loses the exact pairing", async () => {
+  const h = createHarness();
+  h.node.version = "2026.12.24-omw.32";
+  h.requestUpdate.mockResolvedValueOnce({
+    ok: true,
+    payloadJSON: JSON.stringify({ requestId: "bridge" }),
+  });
+  const outcome = expect(h.run({ targetVersion: MODERN, devSource: DEV_PIN })).rejects.toThrow(
+    /changed during its update/,
+  );
+  await vi.waitFor(() => expect(h.requestUpdate).toHaveBeenCalledTimes(1));
+  h.reconnect({ version: BRIDGE, pairingGeneration: "changed" });
+  h.setStatus({ requestId: "bridge", phase: "done", targetVersion: BRIDGE });
+  await outcome;
+  expect(h.requestUpdate).toHaveBeenCalledTimes(1);
 });

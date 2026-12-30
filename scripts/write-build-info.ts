@@ -26,6 +26,7 @@ export type BuildInfo = {
   builtAt: string;
   modelCatalogUpdatedAt: string;
   buildId: string;
+  forkDevQualification?: string;
 };
 
 type ResolveBuildInfoOptions = {
@@ -153,6 +154,18 @@ export function resolveBuildInfo(options: ResolveBuildInfoOptions = {}): BuildIn
     }
     version = requestedVersion;
   }
+  const forkDevQualification = env.OPENCLAW_FORK_DEV_QUALIFICATION_SHA?.trim();
+  if (
+    forkDevQualification &&
+    (!FULL_GIT_COMMIT_RE.test(forkDevQualification) ||
+      !commit ||
+      !version ||
+      !parseForkVersion(version))
+  ) {
+    throw new Error(
+      "Fork Dev qualification requires an exact source commit and fork build version.",
+    );
+  }
   const buildId = normalizeControlUiBuildInfo({
     version,
     commit,
@@ -167,6 +180,7 @@ export function resolveBuildInfo(options: ResolveBuildInfoOptions = {}): BuildIn
     builtAt,
     modelCatalogUpdatedAt: resolveModelCatalogUpdatedAt(rootDir, execFileSyncImpl, builtAt),
     buildId,
+    ...(forkDevQualification ? { forkDevQualification: forkDevQualification.toLowerCase() } : {}),
   };
 }
 

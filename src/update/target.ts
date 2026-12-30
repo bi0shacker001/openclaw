@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { validRange } from "semver";
 import { readArchiveEntry } from "../infra/archive.js";
-import { readForkDevQualification } from "../infra/fork-dev.js";
+import { readForkDevQualification, type ForkDevSourcePin } from "../infra/fork-dev.js";
 import {
   downloadForkPackage,
   FORK_DEV_BRANCH,
@@ -49,7 +49,14 @@ export type UpdateTarget = {
   engines?: { node?: string };
   schemaVersions?: OpenClawSchemaVersions;
 } & (
-  | { kind: "git"; checkout: string; sha: string; replayedRoot?: string; forkDevVersion?: string }
+  | {
+      kind: "git";
+      checkout: string;
+      sha: string;
+      replayedRoot?: string;
+      forkDevVersion?: string;
+      forkDevQualification?: string;
+    }
   | { kind: "package"; spec: string; archivePath?: string }
 );
 
@@ -160,12 +167,19 @@ export async function resolveTarget(params: {
   checkout?: string;
   tag?: string;
   sha?: string;
+  forkDevSource?: ForkDevSourcePin;
   timeoutMs?: number;
   staging?: string;
   npm?: { command: string; node: string };
   onReplaySkipped?: (message: string) => Promise<void>;
 }): Promise<UpdateTarget> {
   const timeoutMs = params.timeoutMs ?? 120_000;
+  if (
+    params.forkDevSource &&
+    (!usesForkFeed() || params.kind !== "git" || params.channel !== "dev")
+  ) {
+    throw new Error("A qualified fork Dev source pin requires the OMW Dev Git route.");
+  }
   if (params.kind === "package") {
     if (params.sha) {
       throw new Error("A Git SHA requires a Git install.");
@@ -315,7 +329,7 @@ export async function resolveTarget(params: {
   // Fork Dev uses an exact successful native package-job source pin, not upstream main
   // or locally replayed unqualified commits. Use the normal release worktree below.
   if (usesForkFeed() && params.channel === "dev") {
-    const qualification = await readForkDevQualification();
+    const qualification = await readForkDevQualification(undefined, params.forkDevSource);
     if (params.tag || (params.sha && params.sha.toLowerCase() !== qualification.sourceCommit)) {
       throw new Error("Fork Dev selects the latest qualified fork source commit.");
     }
@@ -347,6 +361,7 @@ export async function resolveTarget(params: {
       sha: qualification.sourceCommit,
       version: qualification.version,
       forkDevVersion: qualification.version,
+      forkDevQualification: qualification.metadataCommit,
       engines: source.engines,
       schemaVersions: parsePackageOpenClawSchemaVersions(source),
     };

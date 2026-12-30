@@ -12,6 +12,7 @@ import { pruneNodeRuntimeReleases, startNodeHostAutoUpdate } from "./auto-update
 import { useNodeUpdateRuntime } from "./auto-update.test-support.js";
 
 const mocks = vi.hoisted(() => ({
+  version: "2026.9.17",
   config: {} as OpenClawConfig,
   readConfig: vi.fn(),
   lstat: vi.fn(),
@@ -49,7 +50,11 @@ vi.mock("../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../process/exec.js")>()),
   runCommandWithTimeout: mocks.exec,
 }));
-vi.mock("../version.js", () => ({ VERSION: "2026.9.17" }));
+vi.mock("../version.js", () => ({
+  get VERSION() {
+    return mocks.version;
+  },
+}));
 vi.mock("./auto-update-install.js", () => ({ prepareNodeRuntimeUpdate: mocks.prepare }));
 vi.mock("./auto-update-compatibility.js", () => ({
   assertNodeRuntimeUpdateCompatible: mocks.compatible,
@@ -140,6 +145,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_NO_RESPAWN", "");
   vi.resetAllMocks();
   mocks.config = {};
+  mocks.version = "2026.9.17";
   mocks.readConfig.mockImplementation(async () => ({
     valid: true,
     config: mocks.config,
@@ -614,4 +620,35 @@ describe("managed node update", () => {
       expect.objectContaining({ targetVersion: candidate.version }),
     );
   });
+});
+
+it("managed Dev update uses the exact parent source pin without stock lookup or autonomous discovery", async () => {
+  mocks.version = "2026.12.24-omw.33";
+  mocks.config.update = { channel: "dev" };
+  const targetVersion = "2026.12.24-beta.3.omw.34";
+  const devSource = { metadataCommit: "a".repeat(40), sourceCommit: "b".repeat(40) };
+  mocks.prepare.mockResolvedValue({ ...candidate, version: targetVersion });
+  const host = start(false, true);
+  await host.advance(0, { discover: 0, prepare: 0, restart: 0 });
+  const id = host.controller.request(targetVersion, devSource);
+  expect(id).toBeTypeOf("string");
+  expect(host.controller.request(targetVersion, devSource)).toBe(id);
+  expect(
+    host.controller.request(targetVersion, { ...devSource, metadataCommit: "c".repeat(40) }),
+  ).toBeUndefined();
+  await host.advance(0, { discover: 0, prepare: 1, restart: 1 });
+  expect(mocks.published).not.toHaveBeenCalled();
+  expect(mocks.prepare).toHaveBeenCalledWith(expect.objectContaining({ targetVersion, devSource }));
+});
+
+it("does not allow an ordinary node to accept a managed Dev source pin", async () => {
+  mocks.version = "2026.12.24-omw.33";
+  const host = start(false, false);
+  expect(
+    host.controller.request("2026.12.24-beta.3.omw.34", {
+      metadataCommit: "a".repeat(40),
+      sourceCommit: "b".repeat(40),
+    }),
+  ).toBeUndefined();
+  expect(mocks.prepare).not.toHaveBeenCalled();
 });
