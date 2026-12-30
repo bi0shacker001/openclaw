@@ -7,6 +7,7 @@ import { RequiredWorkerProfileError } from "../config/required-worker-profile-er
 import { hasRequiredWorkerPolicy } from "../config/required-worker-profile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { usesForkFeed } from "../infra/fork-release.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import {
   getGatewayRestartDrainSignal,
@@ -337,7 +338,7 @@ export function createGatewayWorkerPlacementRuntime(params: GatewayWorkerPlaceme
         await align.call(nodeWorkerSupervisorTransport, {
           ...request,
           targetVersion: VERSION,
-          ...(devSource ? { devSource } : {}),
+          ...(usesForkFeed() ? { devSource } : {}),
         });
       },
       dispatch: {

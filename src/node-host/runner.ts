@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readLocalNodeRole } from "../../node-host-role.mjs";
@@ -10,6 +11,7 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { ConnectErrorDetailCodes } from "../../packages/gateway-protocol/src/connect-error-details.js";
+import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { resolveDefaultAgentId, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { requestExitAfterOneShotOutput } from "../cli/one-shot-exit.js";
 import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../config/config.js";
@@ -39,7 +41,7 @@ import { logInfo } from "../logger.js";
 import { redactRegisteredSecretValues } from "../logging/secret-redaction-registry.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { VERSION } from "../version.js";
+import { resolveRuntimeServiceForkDevSourcePin, VERSION } from "../version.js";
 import type { NodeHostAutoUpdater } from "./auto-update.js";
 import { createNodeInvokeResponder } from "./client.js";
 import {
@@ -68,6 +70,7 @@ import type { NodeInvokeRequestPayload } from "./invoke-types.js";
 import {
   isNodeHostLauncherChild,
   supportsNodeHostLauncherRoleConversion,
+  supportsNodeHostLauncherSourceTransition,
   requestNodeHostLauncherRoleConversion,
   onNodeHostLauncherRoleOutcome,
   notifyNodeHostLauncherReady,
@@ -484,6 +487,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     throw new Error("OpenClaw ID node targets cannot fall back to another transport");
   }
   let firstHelloReceived = false;
+  let gatewayForkSourceReceipts = false;
   let stoppedSuccessfully = false;
   const client = createNodeHostGatewayCandidateConnection({
     candidates: gatewayCandidates,
@@ -586,6 +590,9 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     },
     onHelloOk: (hello, url, tlsFingerprint, cloudflareAccess) => {
       firstHelloReceived = true;
+      gatewayForkSourceReceipts =
+        hello.features?.capabilities?.includes(GATEWAY_SERVER_CAPS.NODE_WORKER_FORK_DEV_SOURCE) ??
+        false;
       consecutivePermanentGatewayRejections = 0;
       writeStderrLine(
         `node host gateway connected: ${tunnel ? tunnel.formatDiagnostic(url) : url}`,
@@ -911,7 +918,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     if (
       stopping ||
       roleConversionInProgress ||
-      supportsNodeHostLauncherRoleConversion() ||
+      (supportsNodeHostLauncherRoleConversion() && supportsNodeHostLauncherSourceTransition()) ||
       !preparedRuntime.manifest.commands.includes(NODE_LAUNCHER_REFRESH_COMMAND)
     ) {
       await responder.error(
@@ -1043,8 +1050,15 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     const payload = safeParseJsonRecord(frame.paramsJSON ?? "");
     const targetVersion = payload?.targetVersion;
     const devSource =
-      payload?.devSource === undefined ? undefined : parseForkDevSourcePin(payload.devSource);
-    if (payload?.devSource !== undefined && (!devSource || !activeRuntime.managedWorker)) {
+      payload?.devSource === undefined
+        ? undefined
+        : payload.devSource === null
+          ? null
+          : parseForkDevSourcePin(payload.devSource);
+    if (
+      payload?.devSource !== undefined &&
+      ((payload.devSource !== null && !devSource) || !activeRuntime.managedWorker)
+    ) {
       await responder.error(
         "INVALID_REQUEST",
         "A fork Dev source pin requires an exact managed node update.",
@@ -1052,9 +1066,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       return;
     }
     const target = typeof targetVersion === "string" ? targetVersion : undefined;
-    const requestId = devSource
-      ? autoUpdater?.request(target, devSource)
-      : autoUpdater?.request(target);
+    const requestId =
+      devSource !== undefined
+        ? autoUpdater?.request(target, devSource)
+        : autoUpdater?.request(target);
     if (requestId) {
       await responder.json({ requestId });
     } else {
@@ -1074,8 +1089,16 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
           managed: activeRuntime.managedWorker,
           signal: autoUpdateAbort.signal,
           log: writeStderrLine,
-          sendStatus: (status) =>
-            client.request("node.event", buildNodeEventParams("node.update.status", status)),
+          sendStatus: (status) => {
+            const { devSource, ...legacyStatus } = status;
+            return client.request(
+              "node.event",
+              buildNodeEventParams(
+                "node.update.status",
+                gatewayForkSourceReceipts && devSource !== undefined ? status : legacyStatus,
+              ),
+            );
+          },
           onRestartAccepted: () => {
             void finish(0);
           },
@@ -1096,13 +1119,19 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     });
   }
   if (canAutoUpdate()) {
-    onNodeHostLauncherUpdateOutcome(({ requestId, version, error }) => {
+    onNodeHostLauncherUpdateOutcome(({ requestId, version, error, devSource }) => {
       void startAutoUpdate().then(
         () =>
           autoUpdater?.reportOutcome({
             requestId,
-            phase: error && version !== VERSION ? "failed" : "done",
+            phase:
+              (devSource !== undefined &&
+                !isDeepStrictEqual(resolveRuntimeServiceForkDevSourcePin(), devSource)) ||
+              (error && version !== VERSION)
+                ? "failed"
+                : "done",
             targetVersion: version,
+            ...(devSource !== undefined ? { devSource } : {}),
             ...(error ? { reason: error } : {}),
           }),
         (cause: unknown) =>

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   ErrorCodes,
@@ -24,18 +25,19 @@ import {
   removePairedDeviceRole,
 } from "../../infra/device-pairing.js";
 import { readForkCompatibilityBridge } from "../../infra/fork-release.js";
-import { parseForkVersion } from "../../infra/fork-version.js";
+import { isForkVersion, parseForkVersion } from "../../infra/fork-version.js";
 import {
   NODE_LAUNCHER_REFRESH_COMMAND,
   NODE_ROLE_CONVERT_COMMAND,
 } from "../../infra/node-commands.js";
 import { compareOpenClawReleaseVersions } from "../../infra/semver.js";
 import { AUTO_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
-import { VERSION } from "../../version.js";
+import { resolveRuntimeServiceForkDevSourcePin, VERSION } from "../../version.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
 import {
   canRequestNodeLauncherRefresh,
   canRequestNodeUpdate,
+  getNodeWorkerSupervisorTransport,
   invokeNodeLauncherRefresh,
   invokeNodeUpdate,
   readNodeUpdateStatus,
@@ -236,6 +238,65 @@ async function requestLegacyLauncherRefresh(context: GatewayRequestContext, sess
   return requestId;
 }
 
+/** Reuse the signed current managed persona binding for an explicit source-aware update. */
+async function managedUpdateSource(context: GatewayRequestContext, session: NodeSession) {
+  if (!isForkVersion(VERSION)) return undefined;
+  const devSource = resolveRuntimeServiceForkDevSourcePin();
+  const transport = getNodeWorkerSupervisorTransport(context.nodeRegistry);
+  let proof = await transport.getCurrentNode(session.nodeId);
+  // A native launcher refresh can reconnect before its runner inventory arrives.
+  // Wait for configured managed identity when selecting a Dev source or switching
+  // source at the same version; never infer a package target from missing proof.
+  const configured = () =>
+    Object.entries(context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices ?? {}).find(
+      ([, binding]) => binding.workerType === "managed" && binding.deviceId === session.nodeId,
+    );
+  const expected = devSource || session.version === VERSION ? configured() : undefined;
+  if (!proof && expected) {
+    proof = await transport.getCurrentNode(session.nodeId, {
+      signal: AbortSignal.timeout(30_000),
+      assertCurrent: () => {
+        if (!isDeepStrictEqual(configured(), expected)) {
+          throw new Error("The managed node binding changed during its update.");
+        }
+      },
+    });
+  }
+  const persona = proof?.workerHost.persona;
+  if (!proof || proof.connId !== session.connId || persona?.workerType !== "managed") {
+    if (expected)
+      throw new Error("The exact managed node has not reconnected with its worker identity.");
+    return undefined;
+  }
+  const binding = () =>
+    context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices?.[persona.agentId];
+  const initial = binding();
+  if (
+    initial?.workerType !== "managed" ||
+    initial.deviceId !== session.nodeId ||
+    initial.workspacePath !== persona.workspacePath
+  ) {
+    if (expected) throw new Error("The managed node binding changed during its update.");
+    return undefined;
+  }
+  if (!devSource && proof.workerHost.forkDevSource === undefined) return undefined;
+  if (
+    session.version === VERSION &&
+    !isDeepStrictEqual(proof.workerHost.forkDevSource, devSource) &&
+    (proof.workerHost.forkDevSource === undefined || proof.workerHost.forkSourceTransition !== true)
+  ) {
+    throw new Error(
+      "Refresh the native node launcher from Devices before changing the qualified build source at the same version.",
+    );
+  }
+  if (!devSource && !(session.version === VERSION && proof.workerHost.forkDevSource))
+    return undefined;
+  return {
+    devSource,
+    isDispatchAuthorized: () => transport.isCurrent(proof) && isDeepStrictEqual(binding(), initial),
+  };
+}
+
 function finishNativeCompatibilityUpdate(
   context: GatewayRequestContext,
   original: NodeSession,
@@ -275,11 +336,13 @@ function finishNativeCompatibilityUpdate(
     if (!canRequestNodeUpdate(context.nodeRegistry, current)) {
       throw new Error("The refreshed device no longer supports native updates.");
     }
+    const source = await managedUpdateSource(context, current);
     const result = await invokeNodeUpdate(context.nodeRegistry, {
       nodeId: current.nodeId,
       expectedConnId: current.connId,
       expectedPairingGeneration: current.pairingGeneration,
-      params: { targetVersion: desired },
+      ...(source ? { isDispatchAuthorized: source.isDispatchAuthorized } : {}),
+      params: { targetVersion: desired, ...(source ? { devSource: source.devSource } : {}) },
       timeoutMs: 30_000,
     });
     if (!result.ok)
@@ -616,11 +679,14 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      const source =
+        targetVersion === VERSION ? await managedUpdateSource(context, session) : undefined;
       const result = await invokeNodeUpdate(context.nodeRegistry, {
         nodeId,
         expectedConnId: session.connId,
         expectedPairingGeneration: session.pairingGeneration,
-        params: { targetVersion },
+        ...(source ? { isDispatchAuthorized: source.isDispatchAuthorized } : {}),
+        params: { targetVersion, ...(source ? { devSource: source.devSource } : {}) },
         timeoutMs: 30_000,
       });
       if (!result.ok) {

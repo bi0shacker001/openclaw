@@ -1,5 +1,6 @@
 import type { EventEmitter } from "node:events";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { parseForkDevSourcePin, type ForkDevSourcePin } from "../infra/fork-dev.js";
 
 const CHANNEL_MARKER = Symbol.for("openclaw.node-host.launcher-channel");
 const CHILD_MARKER = Symbol.for("openclaw.node-host.launcher-child");
@@ -95,6 +96,8 @@ export function requestNodeHostLauncherRestart(params: {
   version: string;
   /** Set for an explicit update, which skips the launcher's 12-hour restart interval. */
   requestId?: string;
+  /** Explicit same-version source transition (null selects the qualified package). */
+  devSource?: import("../infra/fork-dev.js").ForkDevSourcePin | null;
 }): Promise<void> {
   return requestLauncherReply(
     { type: "openclaw.node.restart", ...params },
@@ -102,7 +105,12 @@ export function requestNodeHostLauncherRestart(params: {
   );
 }
 
-export type NodeUpdateOutcome = { requestId: string; version: string; error?: string };
+export type NodeUpdateOutcome = {
+  requestId: string;
+  version: string;
+  error?: string;
+  devSource?: ForkDevSourcePin | null;
+};
 
 /** The launcher sends this once, to the process that connects after an explicit update. */
 export function onNodeHostLauncherUpdateOutcome(
@@ -116,9 +124,17 @@ export function onNodeHostLauncherUpdateOutcome(
       typeof message.requestId === "string" &&
       typeof message.version === "string"
     ) {
+      const devSource =
+        message.devSource === undefined
+          ? undefined
+          : message.devSource === null
+            ? null
+            : parseForkDevSourcePin(message.devSource);
+      if (message.devSource !== undefined && message.devSource !== null && !devSource) return;
       listener({
         requestId: message.requestId,
         version: message.version,
+        ...(devSource !== undefined ? { devSource } : {}),
         ...(typeof message.error === "string" ? { error: message.error } : {}),
       });
     }
@@ -171,6 +187,10 @@ function requestLauncherReply(request: object, responseType: string): Promise<vo
     (channel ?? process.channel)?.ref();
     void sendLauncherMessage(request).catch(fail);
   });
+}
+
+export function supportsNodeHostLauncherSourceTransition(): boolean {
+  return isNodeHostLauncherChild() && process.env.OPENCLAW_NODE_SOURCE_TRANSITION_V1 === "1";
 }
 
 export function supportsNodeHostLauncherRoleConversion(): boolean {

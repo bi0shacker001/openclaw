@@ -54,6 +54,7 @@ import {
 } from "./auto-update-compatibility.js";
 import {
   assertInstalledNodeDevSource,
+  assertInstalledNodeForkPackageSource,
   prepareNodeDevSourcePackage,
 } from "./auto-update-dev-source.js";
 
@@ -69,7 +70,7 @@ type NodeUpdateParams = {
   targetVersion: string;
   stateDir: string;
   signal?: AbortSignal;
-  devSource?: ForkDevSourcePin;
+  devSource?: ForkDevSourcePin | null;
 };
 export async function prepareNodeRuntimeUpdate(
   params: NodeUpdateParams,
@@ -196,6 +197,8 @@ async function prepareRuntime(
     await readNodeRuntimeUpdateManifest(packageRoot);
     if (params.devSource) {
       await assertInstalledNodeDevSource(packageRoot, params.devSource, version);
+    } else if (params.devSource === null) {
+      await assertInstalledNodeForkPackageSource(packageRoot, version);
     }
   };
   const prepareGeneration = async (
@@ -438,6 +441,8 @@ async function prepareRuntime(
             }
             if (params.devSource) {
               await assertInstalledNodeDevSource(candidateRoot, params.devSource, version);
+            } else if (params.devSource === null) {
+              await assertInstalledNodeForkPackageSource(candidateRoot, version);
             }
             await assertNodeRuntimeUpdateCompatible({ ...params, packageRoot: candidateRoot });
             assertCurrent();

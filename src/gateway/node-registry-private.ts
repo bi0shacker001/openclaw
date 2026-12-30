@@ -527,7 +527,7 @@ export function registerNodeRegistryPrivateRuntime(
             expectedConnId: connId,
             expectedPairingGeneration: pairingGeneration,
             isDispatchAuthorized,
-            params: { targetVersion, ...(devSource ? { devSource } : {}) },
+            params: { targetVersion, ...(devSource !== undefined ? { devSource } : {}) },
             timeoutMs: 30_000,
           }),
         readStatus: (nodeId) => state.updateStatusByNode.get(nodeId),
@@ -829,6 +829,19 @@ export function settleNodeUpdateOnConnect(
   const reached = exactVersion
     ? targetVersion !== undefined && version === targetVersion
     : (compareOpenClawVersions(version, targetVersion) ?? -1) >= 0;
+  if (status.devSource !== undefined) {
+    // A same-version source switch cannot be inferred from the version. Keep
+    // the native request until the exact launcher outcome arrives; on-use also
+    // verifies the authenticated worker inventory after reconnect.
+    if (phase === "restarting" && !reached) {
+      setNodeUpdateStatus(nodeRegistry, nodeId, {
+        ...status,
+        phase: "failed",
+        reason: `The node reconnected on ${version ?? "an unknown version"} instead of ${targetVersion ?? "the new version"}.`,
+      });
+    }
+    return;
+  }
   if (phase === "restarting") {
     setNodeUpdateStatus(nodeRegistry, nodeId, {
       requestId,

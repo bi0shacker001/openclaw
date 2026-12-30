@@ -108,6 +108,15 @@ export const NodeUpdateStatusSchema = closedObject({
     Type.Literal("failed"),
   ]),
   targetVersion: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
+  devSource: Type.Optional(
+    Type.Union([
+      Type.Null(),
+      closedObject({
+        metadataCommit: Type.String({ pattern: "^[a-f0-9]{40}$" }),
+        sourceCommit: Type.String({ pattern: "^[a-f0-9]{40}$" }),
+      }),
+    ]),
+  ),
   reason: Type.Optional(Type.String({ minLength: 1, maxLength: 2_048 })),
 });
 

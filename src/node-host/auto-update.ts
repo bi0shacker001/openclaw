@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { sleepWithAbort } from "@openclaw/retry";
 import type { NodeUpdateStatus } from "../../packages/gateway-protocol/src/schema/nodes.js";
@@ -31,9 +32,13 @@ import {
 } from "../infra/update-check.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { runCommandWithTimeout } from "../process/exec.js";
-import { VERSION } from "../version.js";
+import { resolveRuntimeServiceForkDevSourcePin, VERSION } from "../version.js";
 import type { PreparedNodeRuntimeUpdate } from "./auto-update-install.js";
-import { isNodeHostLauncherChild, requestNodeHostLauncherRestart } from "./launcher-client.js";
+import {
+  isNodeHostLauncherChild,
+  requestNodeHostLauncherRestart,
+  supportsNodeHostLauncherSourceTransition,
+} from "./launcher-client.js";
 
 const CHECK_INTERVAL_MS = 60 * 60_000;
 const IDLE_CHECK_INTERVAL_MS = 30_000;
@@ -126,7 +131,7 @@ export type NodeHostAutoUpdater = {
    * Update as soon as the node is idle, joining a request that is still running. Returns the ID
    * its statuses carry, or undefined once a restart is under way.
    */
-  request: (targetVersion?: string, devSource?: ForkDevSourcePin) => string | undefined;
+  request: (targetVersion?: string, devSource?: ForkDevSourcePin | null) => string | undefined;
   /** Report how a requested restart ended. */
   reportOutcome: (status: NodeUpdateStatus) => void;
 };
@@ -147,7 +152,7 @@ export function startNodeHostAutoUpdate(params: {
   const configIO = createConfigIO({ env, observe: false, pluginValidation: "skip" });
   let pending: (PreparedNodeRuntimeUpdate & { channel: UpdateChannel }) | undefined;
   let requested:
-    | { requestId: string; targetVersion?: string; devSource?: ForkDevSourcePin }
+    | { requestId: string; targetVersion?: string; devSource?: ForkDevSourcePin | null }
     | undefined;
   let attempted: string | undefined;
   let unavailable: string | undefined;
@@ -240,10 +245,23 @@ export function startNodeHostAutoUpdate(params: {
       : (argv, options) => runCommandWithTimeout(argv, { ...options, signal }),
   };
   const isNewer = (version: string) => (compareSemverStrings(version, VERSION) ?? 0) > 0;
-  const resolveTargetVersion = async (channel: UpdateChannel, preferred: string | undefined) => {
+  const resolveTargetVersion = async (
+    channel: UpdateChannel,
+    preferred: string | undefined,
+    devSource: ForkDevSourcePin | null | undefined,
+  ) => {
     if (params.managed) {
       if (preferred === VERSION) {
-        return undefined;
+        if (
+          devSource === undefined ||
+          isDeepStrictEqual(resolveRuntimeServiceForkDevSourcePin(), devSource)
+        )
+          return undefined;
+        if (!supportsNodeHostLauncherSourceTransition())
+          throw new Error(
+            "Refresh the native node launcher before changing the qualified build source at the same version.",
+          );
+        return preferred;
       }
       if (!preferred || !isNewer(preferred)) {
         throw new Error("Managed node updates require a newer exact Gateway version.");
@@ -327,7 +345,12 @@ export function startNodeHostAutoUpdate(params: {
       await requestNodeHostLauncherRestart({
         runtimeRoot: candidate.runtimeRoot,
         version: candidate.version,
-        ...(requested ? { requestId: requested.requestId } : {}),
+        ...(requested
+          ? {
+              requestId: requested.requestId,
+              ...(requested.devSource !== undefined ? { devSource: requested.devSource } : {}),
+            }
+          : {}),
       });
       handedOff = true;
       params.log(`node auto-update restarting into ${candidate.version}`);
@@ -361,13 +384,15 @@ export function startNodeHostAutoUpdate(params: {
     if (pending) {
       return await tryActivate();
     }
-    const targetVersion = await resolveTargetVersion(policy.channel, request?.targetVersion).catch(
-      (error: unknown) => {
-        if (requested === request) {
-          throw error;
-        }
-      },
-    );
+    const targetVersion = await resolveTargetVersion(
+      policy.channel,
+      request?.targetVersion,
+      request?.devSource,
+    ).catch((error: unknown) => {
+      if (requested === request) {
+        throw error;
+      }
+    });
     signal.throwIfAborted();
     if (requested !== request) {
       return 0;
@@ -392,7 +417,7 @@ export function startNodeHostAutoUpdate(params: {
       targetVersion,
       stateDir,
       signal,
-      ...(request?.devSource ? { devSource: request.devSource } : {}),
+      ...(request?.devSource !== undefined ? { devSource: request.devSource } : {}),
     });
     signal.throwIfAborted();
     if (params.managed && candidate.version !== targetVersion) {
@@ -481,15 +506,20 @@ export function startNodeHostAutoUpdate(params: {
       sleeping?.abort();
     },
     request: (targetVersion, devSource) => {
-      const pin = devSource ? parseForkDevSourcePin(devSource) : null;
+      const pin =
+        devSource === undefined
+          ? undefined
+          : devSource === null
+            ? null
+            : parseForkDevSourcePin(devSource);
       if (
         handedOff ||
         signal.aborted ||
         (params.managed && !targetVersion) ||
-        (devSource &&
+        (devSource !== undefined &&
           (!params.managed ||
             !usesForkFeed() ||
-            !pin ||
+            (devSource !== null && !pin) ||
             !targetVersion ||
             !isForkVersion(targetVersion)))
       ) {
@@ -499,8 +529,7 @@ export function startNodeHostAutoUpdate(params: {
         if (
           params.managed &&
           (requested.targetVersion !== targetVersion ||
-            requested.devSource?.metadataCommit !== pin?.metadataCommit ||
-            requested.devSource?.sourceCommit !== pin?.sourceCommit)
+            !isDeepStrictEqual(requested.devSource, pin))
         ) {
           return undefined;
         }
@@ -508,7 +537,7 @@ export function startNodeHostAutoUpdate(params: {
         return requested.requestId;
       }
       const requestId = randomUUID();
-      requested = { requestId, targetVersion, ...(pin ? { devSource: pin } : {}) };
+      requested = { requestId, targetVersion, ...(pin !== undefined ? { devSource: pin } : {}) };
       if (unavailable) {
         reportRequest("failed", { reason: unavailable });
       } else {

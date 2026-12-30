@@ -23,6 +23,8 @@ function createHarness(initial: { workerType?: "managed" | "persona" } = {}) {
     pairingIdentity: "key-a",
     pairingGeneration: "gen-1",
     persona: initialPersona,
+    forkDevSource: undefined as import("../infra/fork-dev.js").ForkDevSourcePin | null | undefined,
+    forkSourceTransition: undefined as true | undefined,
   };
   let status: NodeUpdateStatus | undefined;
   const observers = new Set<() => void>();
@@ -48,7 +50,11 @@ function createHarness(initial: { workerType?: "managed" | "persona" } = {}) {
             connId: node.connId,
             pairingIdentity: node.pairingIdentity,
             pairingGeneration: node.pairingGeneration,
-            workerHost: { persona: { ...node.persona } },
+            workerHost: {
+              persona: { ...node.persona },
+              ...(node.forkDevSource !== undefined ? { forkDevSource: node.forkDevSource } : {}),
+              ...(node.forkSourceTransition ? { forkSourceTransition: true } : {}),
+            },
           })
         : undefined,
     readVersion: (_nodeId, connId) =>
@@ -341,8 +347,13 @@ it("coalesces an old managed node's bridge and final exact Dev source update", a
     connId: "conn-2",
     devSource: DEV_PIN,
   });
-  h.reconnect({ version: MODERN, connId: "conn-3" });
-  h.setStatus({ requestId: "final", phase: "done", targetVersion: MODERN });
+  h.reconnect({
+    version: MODERN,
+    connId: "conn-3",
+    forkDevSource: DEV_PIN,
+    forkSourceTransition: true,
+  });
+  h.setStatus({ requestId: "final", phase: "done", targetVersion: MODERN, devSource: DEV_PIN });
   await Promise.all([first, joined]);
   expect(h.resolveCompatibilityBridge).toHaveBeenCalledTimes(1);
   expect(h.requestUpdate).toHaveBeenCalledTimes(2);
@@ -363,4 +374,39 @@ it("never dispatches the final modern update after the bridge loses the exact pa
   h.setStatus({ requestId: "bridge", phase: "done", targetVersion: BRIDGE });
   await outcome;
   expect(h.requestUpdate).toHaveBeenCalledTimes(1);
+});
+
+it("performs an explicit same-version package-to-Dev transition only on a source-capable managed launcher", async () => {
+  const h = createHarness();
+  Object.assign(h.node, { version: MODERN, forkDevSource: null, forkSourceTransition: true });
+  const done = h.run({ targetVersion: MODERN, devSource: DEV_PIN });
+  await h.requestIssued;
+  expect(h.requestUpdate).toHaveBeenCalledWith(
+    expect.objectContaining({ targetVersion: MODERN, devSource: DEV_PIN }),
+  );
+  h.reconnect({ version: MODERN, forkDevSource: DEV_PIN, forkSourceTransition: true });
+  h.setStatus({ requestId: "update-1", phase: "done", targetVersion: MODERN, devSource: DEV_PIN });
+  await done;
+  await h.run({ targetVersion: MODERN, devSource: DEV_PIN });
+  expect(h.requestUpdate).toHaveBeenCalledTimes(1);
+});
+
+it("requires a current exact source receipt and signed source after reconnect; refuses old launcher", async () => {
+  const old = createHarness();
+  Object.assign(old.node, { version: MODERN, forkDevSource: null });
+  await expect(old.run({ targetVersion: MODERN, devSource: DEV_PIN })).rejects.toThrow(
+    /Refresh its native launcher/,
+  );
+  const h = createHarness();
+  Object.assign(h.node, { version: MODERN, forkDevSource: DEV_PIN, forkSourceTransition: true });
+  const done = expect(h.run({ targetVersion: MODERN, devSource: null })).rejects.toThrow(
+    /without the requested qualified build source/,
+  );
+  await h.requestIssued;
+  expect(h.requestUpdate).toHaveBeenCalledWith(
+    expect.objectContaining({ targetVersion: MODERN, devSource: null }),
+  );
+  h.reconnect({ version: MODERN, forkDevSource: DEV_PIN, forkSourceTransition: true });
+  h.setStatus({ requestId: "update-1", phase: "done", targetVersion: MODERN, devSource: null });
+  await done;
 });

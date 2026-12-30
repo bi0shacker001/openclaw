@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => ({
   compatible:
     vi.fn<typeof import("./auto-update-compatibility.js").assertNodeRuntimeUpdateCompatible>(),
   launcherChild: vi.fn(() => true),
+  launcherSource: vi.fn(() => true),
+  currentSource: vi.fn((): import("../infra/fork-dev.js").ForkDevSourcePin | null => null),
   restart: vi.fn<typeof import("./launcher-client.js").requestNodeHostLauncherRestart>(),
   exec: vi.fn<typeof import("../process/exec.js").runCommandWithTimeout>(),
   fetch: vi.fn<typeof fetch>(),
@@ -54,6 +56,7 @@ vi.mock("../version.js", () => ({
   get VERSION() {
     return mocks.version;
   },
+  resolveRuntimeServiceForkDevSourcePin: mocks.currentSource,
 }));
 vi.mock("./auto-update-install.js", () => ({ prepareNodeRuntimeUpdate: mocks.prepare }));
 vi.mock("./auto-update-compatibility.js", () => ({
@@ -62,6 +65,7 @@ vi.mock("./auto-update-compatibility.js", () => ({
 vi.mock("./launcher-client.js", () => ({
   isNodeHostLauncherChild: mocks.launcherChild,
   requestNodeHostLauncherRestart: mocks.restart,
+  supportsNodeHostLauncherSourceTransition: mocks.launcherSource,
 }));
 
 const HOUR = 60 * 60_000;
@@ -139,6 +143,8 @@ function holdStage(stage: "download" | "preflight" | "idle", host: ReturnType<ty
 }
 
 beforeEach(() => {
+  mocks.currentSource.mockReturnValue(null);
+  mocks.launcherSource.mockReturnValue(true);
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-18T12:00:00Z"));
   vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", "");
@@ -650,5 +656,35 @@ it("does not allow an ordinary node to accept a managed Dev source pin", async (
       sourceCommit: "b".repeat(40),
     }),
   ).toBeUndefined();
+  expect(mocks.prepare).not.toHaveBeenCalled();
+});
+
+it("explicitly switches an equal-version managed package to the exact Dev source", async () => {
+  mocks.version = "2026.12.24-beta.3.omw.42";
+  mocks.config.update = { channel: "beta" };
+  const pin = { metadataCommit: "a".repeat(40), sourceCommit: "b".repeat(40) };
+  mocks.prepare.mockResolvedValue({ ...candidate, version: mocks.version });
+  const host = start(false, true);
+  await host.advance(0, { discover: 0, prepare: 0, restart: 0 });
+  expect(host.controller.request(mocks.version, pin)).toBeTypeOf("string");
+  await host.advance(0, { discover: 0, prepare: 1, restart: 1 });
+  expect(mocks.prepare).toHaveBeenCalledWith(
+    expect.objectContaining({ targetVersion: mocks.version, devSource: pin }),
+  );
+  expect(mocks.restart).toHaveBeenCalledWith(
+    expect.objectContaining({ version: mocks.version, devSource: pin }),
+  );
+});
+
+it("refuses equal-version source transition without the native launcher capability", async () => {
+  mocks.version = "2026.12.24-beta.3.omw.42";
+  mocks.config.update = { channel: "beta" };
+  mocks.launcherSource.mockReturnValue(false);
+  const pin = { metadataCommit: "a".repeat(40), sourceCommit: "b".repeat(40) };
+  const host = start(false, true);
+  await host.advance(0, { discover: 0, prepare: 0, restart: 0 });
+  expect(host.controller.request(mocks.version, pin)).toBeTypeOf("string");
+  await host.advance(0, { discover: 0, prepare: 0, restart: 0 });
+  expect(host.statuses().at(-1)).toMatchObject({ phase: "failed" });
   expect(mocks.prepare).not.toHaveBeenCalled();
 });

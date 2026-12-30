@@ -26,6 +26,7 @@ export class NodeEventHarness {
   context = {
     ...this.runtime,
     broadcast: this.broadcast,
+    getRuntimeConfig: () => ({}),
     logGateway: { warn: this.warn },
   } as unknown as GatewayRequestHandlerOptions["context"];
   nodeRegistry = this.runtime.nodeRegistry;
