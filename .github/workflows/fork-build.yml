@@ -64,7 +64,7 @@ jobs:
     if: ${{ !cancelled() && (needs.sync.result == 'skipped' || needs.sync.result == 'success') && github.repository == 'bi0shacker001/openclaw' && !github.event.deleted }}
     runs-on: ubuntu-latest
     outputs:
-      commits: ${{ needs.sync.outputs.commits || steps.list.outputs.commits }}
+      commits: ${{ steps.bridge_followup.outputs.commits || needs.sync.outputs.commits || steps.list.outputs.commits }}
       tip: ${{ needs.sync.outputs.tip || github.sha }}
       bridge: ${{ steps.release_mode.outputs.bridge }}
     steps:
@@ -74,11 +74,23 @@ jobs:
         run: |
           set -euo pipefail
           releases=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100")
-          if jq -e 'any(.[]; .draft == false and ((.tag_name | test("^v[0-9]{4}\\.[0-9]+\\.[0-9]+-beta\\.[0-9]+\\.omw\\.[0-9]+$")) or ((.body // "") | contains("OMW updater compatibility bridge"))))' <<< "$releases" >/dev/null; then
+          modern=$(jq -r 'any(.[]; .draft == false and (.tag_name | test("^v[0-9]{4}\\.[0-9]+\\.[0-9]+-beta\\.[0-9]+\\.omw\\.[0-9]+$")))' <<< "$releases")
+          bridge_seen=$(jq -r 'any(.[]; .draft == false and ((.body // "") | contains("OMW updater compatibility bridge")))' <<< "$releases")
+          if [[ "$modern" == true || "$bridge_seen" == true ]]; then
             echo bridge=false >> "$GITHUB_OUTPUT"
           else
             echo bridge=true >> "$GITHUB_OUTPUT"
           fi
+          echo "has_modern=$modern" >> "$GITHUB_OUTPUT"
+      - id: bridge_followup
+        if: needs.sync.result == 'success' && needs.sync.outputs.commits == '[]' && steps.release_mode.outputs.bridge == 'false' && steps.release_mode.outputs.has_modern == 'false'
+        env:
+          TARGET: ${{ needs.sync.outputs.tip }}
+        run: |
+          set -euo pipefail
+          # The first full-name beta must follow the one-time bridge even if upstream has no new commits.
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
+          jq -cn --arg sha "$TARGET" '[$sha]' | sed 's/^/commits=/' >> "$GITHUB_OUTPUT"
       - id: list
         if: needs.sync.result == 'skipped'
         env:

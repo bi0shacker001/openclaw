@@ -4,12 +4,16 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { parse } from "yaml";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { readWorkflowOutputs, runWorkflowShellScript } from "./ci-workflow.test-support.js";
+import {
+  evaluateWorkflowCondition,
+  readWorkflowOutputs,
+  runWorkflowShellScript,
+} from "./ci-workflow.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const source = readFileSync(".github/workflows/fork-build.yml", "utf8");
 const workflow = parse(source) as {
-  jobs: Record<string, { steps: Array<{ id?: string; name?: string; run?: string }> }>;
+  jobs: Record<string, { steps: Array<{ id?: string; name?: string; run?: string; if?: string }> }>;
 };
 const mode = workflow.jobs.revisions.steps.find((step) => step.id === "release_mode")!.run!;
 const publish = workflow.jobs.publish.steps.find(
@@ -17,15 +21,16 @@ const publish = workflow.jobs.publish.steps.find(
 )!.run!;
 
 it.each([
-  [[], "true"],
-  [[{ draft: false, tag_name: "v2026.12.24-omw.32", body: "Old fork" }], "true"],
-  [[{ draft: true, tag_name: "v2026.12.24-beta.3.omw.34", body: "" }], "true"],
+  [[], "true", "false"],
+  [[{ draft: false, tag_name: "v2026.12.24-omw.32", body: "Old fork" }], "true", "false"],
+  [[{ draft: true, tag_name: "v2026.12.24-beta.3.omw.34", body: "" }], "true", "false"],
   [
     [{ draft: false, tag_name: "v2026.12.24-omw.33", body: "OMW updater compatibility bridge." }],
     "false",
+    "false",
   ],
-  [[{ draft: false, tag_name: "v2026.12.24-beta.3.omw.34", body: "" }], "false"],
-])("selects exactly one legacy compatibility bridge for %j", (records, expected) => {
+  [[{ draft: false, tag_name: "v2026.12.24-beta.3.omw.34", body: "" }], "false", "true"],
+])("selects exactly one legacy compatibility bridge for %j", (records, expected, hasModern) => {
   const root = tempDirs.make("openclaw-release-mode-");
   const output = join(root, "output");
   const result = runWorkflowShellScript('gh() { printf "%s\\n" "$RELEASE_FIXTURE"; }\n' + mode, {
@@ -39,7 +44,7 @@ it.each([
     },
   });
   expect(result.status, result.stderr).toBe(0);
-  expect(readWorkflowOutputs(output)).toEqual({ bridge: expected });
+  expect(readWorkflowOutputs(output)).toEqual({ bridge: expected, has_modern: hasModern });
 });
 
 it("publishes qualified Dev metadata with native ordinary fast-forward Git refs and never moves the source ref", () => {
@@ -96,4 +101,36 @@ it("publishes qualified Dev metadata with native ordinary fast-forward Git refs 
   expect(publish).toContain("release_mode=(--prerelease --latest=false)");
   expect(publish).toContain('[[ "$version" == "$beta.omw.$GITHUB_RUN_NUMBER" ]]');
   expect(publish).toContain("Compatibility bridge already published");
+});
+
+it("automatically builds one full-name beta after the bridge even on a zero-change scheduled run", () => {
+  const step = workflow.jobs.revisions.steps.find((entry) => entry.id === "bridge_followup")!;
+  for (const [result, commits, bridge, modern, expected] of [
+    ["success", "[]", "false", "false", true],
+    ["success", "[]", "true", "false", false],
+    ["success", "[]", "false", "true", false],
+    ["success", '["new"]', "false", "false", false],
+    ["skipped", "[]", "false", "false", false],
+  ] as const) {
+    expect(
+      evaluateWorkflowCondition(step.if!, {
+        repository: "fixture/repo",
+        eventName: "schedule",
+        runAttempt: 1,
+        additionalNeeds: { sync: { result, outputs: { commits } } },
+        steps: { release_mode: { outputs: { bridge, has_modern: modern } } },
+      }),
+    ).toBe(expected);
+  }
+  const root = tempDirs.make("openclaw-bridge-followup-");
+  const output = join(root, "output");
+  const sha = "b".repeat(40);
+  const result = runWorkflowShellScript(step.run!, {
+    cwd: root,
+    linuxWorkflow: true,
+    env: { ...process.env, GITHUB_OUTPUT: output, TARGET: sha },
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(readWorkflowOutputs(output)).toEqual({ commits: JSON.stringify([sha]) });
+  expect(source).toContain("steps.bridge_followup.outputs.commits || needs.sync.outputs.commits");
 });
