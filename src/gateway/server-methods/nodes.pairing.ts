@@ -22,6 +22,9 @@ import {
   listApprovedPairedDeviceRoles,
   removePairedDeviceRole,
 } from "../../infra/device-pairing.js";
+import { readForkCompatibilityBridge } from "../../infra/fork-release.js";
+import { parseForkVersion } from "../../infra/fork-version.js";
+import { compareOpenClawReleaseVersions } from "../../infra/semver.js";
 import { VERSION } from "../../version.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
 import { canRequestNodeUpdate, invokeNodeUpdate } from "../node-registry-private.js";
@@ -404,10 +407,23 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      // A pre-bridge fork node cannot read full upstream prerelease names.
+      // The existing Devices action installs the one qualified legacy bridge
+      // first, then the full version on the next click after reconnect.
+      let targetVersion = VERSION;
+      const currentFork = session.version ? parseForkVersion(session.version) : null;
+      const targetFork = parseForkVersion(VERSION);
+      if (currentFork?.legacy && targetFork && !targetFork.legacy) {
+        const bridge = await readForkCompatibilityBridge();
+        if ((compareOpenClawReleaseVersions(currentFork.version, bridge) ?? 0) < 0) {
+          targetVersion = bridge;
+        }
+      }
       const result = await invokeNodeUpdate(context.nodeRegistry, {
         nodeId,
         expectedConnId: session.connId,
-        params: { targetVersion: VERSION },
+        expectedPairingGeneration: session.pairingGeneration,
+        params: { targetVersion },
         timeoutMs: 30_000,
       });
       if (!result.ok) {
