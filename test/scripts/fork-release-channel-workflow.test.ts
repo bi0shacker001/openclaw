@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -133,4 +133,117 @@ it("automatically builds one full-name beta after the bridge even on a zero-chan
   expect(result.status, result.stderr).toBe(0);
   expect(readWorkflowOutputs(output)).toEqual({ commits: JSON.stringify([sha]) });
   expect(source).toContain("steps.bridge_followup.outputs.commits || needs.sync.outputs.commits");
+});
+
+it("adds exactly one legacy-only carrier to the native matrix and retries the exact tip on an empty sync", () => {
+  const matrix = workflow.jobs.revisions.steps.find((step) => step.id === "build_matrix")!.run!;
+  const root = tempDirs.make("node-compatibility-matrix-");
+  const sha = "a".repeat(40),
+    tip = "b".repeat(40),
+    out = join(root, "out");
+  for (const [commits, carrier, expected] of [
+    [
+      [sha, tip],
+      "false",
+      [
+        { sha, kind: "normal" },
+        { sha: tip, kind: "normal" },
+      ],
+    ],
+    [
+      [sha, tip],
+      "true",
+      [
+        { sha, kind: "normal" },
+        { sha: tip, kind: "normal" },
+        { sha: tip, kind: "node-bridge" },
+      ],
+    ],
+    [
+      [],
+      "true",
+      [
+        { sha: tip, kind: "normal" },
+        { sha: tip, kind: "node-bridge" },
+      ],
+    ],
+    [[], "false", []],
+  ] as const) {
+    writeFileSync(out, "");
+    const result = runWorkflowShellScript(matrix, {
+      cwd: root,
+      linuxWorkflow: true,
+      env: {
+        ...process.env,
+        GITHUB_OUTPUT: out,
+        COMMITS: JSON.stringify(commits),
+        TARGET: tip,
+        CARRIER: carrier,
+      },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(readWorkflowOutputs(out).builds)).toEqual(expected);
+  }
+});
+
+it("only publishes the tested legacy node carrier alongside the exact full Beta and never as Latest", () => {
+  const step = workflow.jobs.publish.steps.find(
+    (step) => step.name === "Publish the legacy-only node supervisor compatibility carrier",
+  )!.run!;
+  const root = tempDirs.make("node-compatibility-publish-");
+  const archive = join(root, "node-compatibility"),
+    pkg = join(root, "package");
+  mkdirSync(archive);
+  mkdirSync(join(pkg, "dist"), { recursive: true });
+  const target = "a".repeat(40),
+    sourceCommit = "b".repeat(40),
+    beta = "2026.12.24-beta.3";
+  const carrier = "2026.12.24-omw.40",
+    modern = "v2026.12.24-beta.3.omw.41";
+  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "openclaw", version: carrier }));
+  writeFileSync(
+    join(pkg, "dist", "build-info.json"),
+    JSON.stringify({ commit: target, version: carrier }),
+  );
+  execFileSync("tar", ["-czf", join(archive, "openclaw.tgz"), "-C", root, "package"]);
+  const args = join(root, "release-args");
+  const stub = `gh() {
+    if [[ "$1" == "release" && "$2" == "view" && "$3" == "$MODERN" ]]; then
+      printf '{"isDraft":false,"isPrerelease":true,"targetCommitish":"%s","tagName":"%s"}\n' "$TARGET" "$MODERN"; return
+    fi
+    if [[ "$1" == "release" && "$2" == "view" ]]; then return 1; fi
+    if [[ "$1" == "release" && "$2" == "create" ]]; then printf '%s\n' "$@" > "$RELEASE_ARGS"; return; fi
+    if [[ "$*" == *"git/ref/heads/omw/develop"* ]]; then printf '%s\n' "$TARGET"; return; fi
+    if [[ "$*" == *"commits/v"* ]]; then printf '%s\n' "$SOURCE_COMMIT"; return; fi
+    if [[ "$*" == *"contents/package.json"* ]]; then printf '{"version":"%s"}' "$BETA" | base64 -w0; return; fi
+    if [[ "$*" == *"releases?per_page=100"* ]]; then return; fi
+    return 1
+  }
+  curl() { printf '{"beta":"%s"}\n' "$BETA"; }
+  `;
+  const result = runWorkflowShellScript(stub + step, {
+    cwd: root,
+    linuxWorkflow: true,
+    env: {
+      ...process.env,
+      GITHUB_REPOSITORY: "fixture/repo",
+      GITHUB_RUN_NUMBER: "41",
+      GITHUB_RUN_ID: "123",
+      GITHUB_SERVER_URL: "https://github.com",
+      TARGET: target,
+      SOURCE_COMMIT: sourceCommit,
+      BETA: beta,
+      MODERN: modern,
+      RELEASE_ARGS: args,
+    },
+  });
+  expect(result.status, result.stderr).toBe(0);
+  const published = readFileSync(args, "utf8");
+  expect(published).toContain("v" + carrier);
+  expect(published).toContain("--latest=false");
+  expect(published).not.toContain("--prerelease");
+  expect(published).toContain("OMW node supervisor compatibility carrier");
+  expect(published).toContain(modern);
+  expect(published).toContain(target);
+  expect(readFileSync(join(archive, "SHA256SUMS"), "utf8")).toMatch(/^[a-f0-9]{64}  openclaw.tgz/);
 });

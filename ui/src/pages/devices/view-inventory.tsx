@@ -357,10 +357,8 @@ function InventoryEntry(props: {
     conversionOptions().length === 1
       ? conversionOptions()[0]
       : conversionOptions()[conversionSelection()];
-  const isManaged = () =>
-    Boolean(
-      props.entry.node?.workerHost?.managedAgentId || props.entry.node?.managedBindingAgentId,
-    );
+  // A saved lock is not proof of the node's current role.
+  const isManaged = () => Boolean(livePersona());
   const updateStatus = () => props.entry.node?.updateStatus;
   const updating = () => {
     const phase = updateStatus()?.phase;

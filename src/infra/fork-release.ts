@@ -24,6 +24,13 @@ type ForkReleaseRecord = {
   assets: { name: string; browser_download_url: string; digest: string }[];
 };
 
+function isNodeCompatibilityCarrier(release: ForkReleaseRecord): boolean {
+  return (
+    typeof release?.body === "string" &&
+    release.body.includes("OMW node supervisor compatibility carrier")
+  );
+}
+
 function betaForkVersion(tag: string): boolean {
   return (
     tag.startsWith("v") && (parseForkVersion(tag.slice(1))?.upstream?.includes("-beta.") ?? false)
@@ -64,6 +71,7 @@ function validateForkRelease(
       : isModernBeta || (parsed?.legacy && release?.prerelease === false);
   if (
     release?.draft !== false ||
+    (!version && isNodeCompatibilityCarrier(release)) ||
     !channelMatch ||
     !parsed ||
     release.tag_name !== "v" + selected ||
@@ -118,15 +126,17 @@ export async function forkRelease(
 
 /** The one regular legacy release that installed the modern-name updater. */
 export async function readForkCompatibilityBridge(signal?: AbortSignal) {
-  // A managed node may be offline for many Beta builds. Keep the original
-  // marked bridge reachable even after it leaves the first release page.
+  // Prefer the legacy-layout node supervisor carrier when available. The
+  // original updater-only bridge remains a fallback before it is published.
+  // Neither is a normal channel lookup.
+  let originalBridge: ForkReleaseRecord | undefined;
   for (let page = 1; ; page++) {
     signal?.throwIfAborted();
     const records = await readForkReleaseFeed(`?per_page=100&page=${page}`, signal);
     if (!Array.isArray(records)) {
       throw new Error("Invalid fork compatibility bridge feed");
     }
-    const bridge = (records as ForkReleaseRecord[]).find(
+    const bridges = (records as ForkReleaseRecord[]).filter(
       (record) =>
         record?.draft === false &&
         record.prerelease === false &&
@@ -135,10 +145,16 @@ export async function readForkCompatibilityBridge(signal?: AbortSignal) {
         typeof record.body === "string" &&
         record.body.includes("OMW updater compatibility bridge"),
     );
-    if (bridge) {
-      return validateForkRelease(bridge, "stable").version;
+    const carrier = bridges.find(isNodeCompatibilityCarrier);
+    if (carrier) {
+      return validateForkRelease(carrier, "stable", carrier.tag_name.slice(1)).version;
     }
+    originalBridge ??= bridges[0];
     if (records.length < 100) {
+      if (originalBridge) {
+        return validateForkRelease(originalBridge, "stable", originalBridge.tag_name.slice(1))
+          .version;
+      }
       throw new Error("The OMW updater compatibility bridge is unavailable.");
     }
   }

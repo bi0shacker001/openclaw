@@ -67,6 +67,8 @@ jobs:
       commits: ${{ steps.bridge_followup.outputs.commits || needs.sync.outputs.commits || steps.list.outputs.commits }}
       tip: ${{ needs.sync.outputs.tip || github.sha }}
       bridge: ${{ steps.release_mode.outputs.bridge }}
+      node_carrier: ${{ steps.carrier_mode.outputs.node_carrier }}
+      builds: ${{ steps.build_matrix.outputs.builds }}
     steps:
       - id: release_mode
         env:
@@ -109,14 +111,47 @@ jobs:
           if [[ ! -s "$RUNNER_TEMP/revisions" ]]; then echo "$GITHUB_SHA" > "$RUNNER_TEMP/revisions"; fi
           jq -Rrsc '"commits=" + (split("\n") | map(select(length>0)) | tojson)' "$RUNNER_TEMP/revisions" >> "$GITHUB_OUTPUT"
 
+      - id: carrier_mode
+        if: steps.release_mode.outputs.has_modern == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ needs.sync.outputs.tip || github.sha }}
+        run: |
+          set -euo pipefail
+          carrier=false
+          # A legacy supervisor cannot read a modern-version child. Only a
+          # source tip that contains the native same-unit refresh is eligible.
+          if gh api "repos/$GITHUB_REPOSITORY/contents/src/node-host/managed-node-launcher-refresh.ts?ref=$TARGET" --jq .type | grep -qx file; then
+            existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and ((.body // "") | contains("OMW node supervisor compatibility carrier"))) | .id')
+            if [[ -z "$existing" ]]; then carrier=true; fi
+          fi
+          echo "node_carrier=$carrier" >> "$GITHUB_OUTPUT"
+      - id: build_matrix
+        env:
+          COMMITS: ${{ steps.bridge_followup.outputs.commits || needs.sync.outputs.commits || steps.list.outputs.commits }}
+          TARGET: ${{ needs.sync.outputs.tip || github.sha }}
+          CARRIER: ${{ steps.carrier_mode.outputs.node_carrier }}
+        run: |
+          set -euo pipefail
+          commits="${COMMITS:-[]}"
+          [[ "$TARGET" =~ ^[0-9a-f]{40}$ ]]
+          # Normal packages retain upstream beta naming. One additional exact
+          # tip package is a legacy-only node carrier, not a Dev or Beta build.
+          if [[ "$CARRIER" == true ]]; then
+            builds=$(jq -c --arg sha "$TARGET" 'if index($sha)==null then .+[$sha] else . end | map({sha:.,kind:"normal"}) + [{sha:$sha,kind:"node-bridge"}]' <<< "$commits")
+          else
+            builds=$(jq -c 'map({sha:.,kind:"normal"})' <<< "$commits")
+          fi
+          echo "builds=$builds" >> "$GITHUB_OUTPUT"
+
   package:
     needs: revisions
-    if: ${{ !cancelled() && needs.revisions.result == 'success' && needs.revisions.outputs.commits != '' && needs.revisions.outputs.commits != '[]' }}
+    if: ${{ !cancelled() && needs.revisions.result == 'success' && needs.revisions.outputs.builds != '' && needs.revisions.outputs.builds != '[]' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        sha: ${{ fromJSON(needs.revisions.outputs.commits) }}
+        include: ${{ fromJSON(needs.revisions.outputs.builds) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -130,11 +165,20 @@ jobs:
       - name: Stamp fork version from the upstream package version
         env:
           LEGACY_BRIDGE: ${{ needs.revisions.outputs.bridge }}
+          KIND: ${{ matrix.kind }}
         run: |
+          set -euo pipefail
           base=$(node -p 'require("./package.json").version')
           mode=()
+          revision="$GITHUB_RUN_NUMBER"
           if [[ "$LEGACY_BRIDGE" == true ]]; then mode=(--legacy-bridge); fi
-          version=$(node --import ./scripts/tsx.mjs scripts/fork-release-version.mts "$base" "$GITHUB_RUN_NUMBER" "${mode[@]}")
+          if [[ "$KIND" == node-bridge ]]; then
+            mode=(--legacy-bridge)
+            # The full beta from this same run must be newer than its carrier.
+            revision=$((GITHUB_RUN_NUMBER - 1))
+            [[ "$revision" -gt 0 ]]
+          fi
+          version=$(node --import ./scripts/tsx.mjs scripts/fork-release-version.mts "$base" "$revision" "${mode[@]}")
           npm pkg set version="$version"
       - run: pnpm build:package
         env:
@@ -143,7 +187,7 @@ jobs:
       - run: mv ../release/openclaw.tgz openclaw.tgz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: openclaw-${{ matrix.sha }}
+          name: openclaw-${{ matrix.sha }}${{ matrix.kind == 'node-bridge' && '-node-bridge' || '' }}
           path: openclaw.tgz
           if-no-files-found: error
           retention-days: 7
@@ -248,4 +292,45 @@ jobs:
           gh release create "$tag" --target "$TARGET" "${release_mode[@]}" \
             --title "OpenClaw $version" \
             --notes "Upstream v$beta ($source). Built by $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID$bridge_note" \
+            openclaw.tgz SHA256SUMS
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.revisions.outputs.node_carrier == 'true'
+        with:
+          name: openclaw-${{ needs.revisions.outputs.tip }}-node-bridge
+          path: node-compatibility
+      - name: Publish the legacy-only node supervisor compatibility carrier
+        if: needs.revisions.outputs.node_carrier == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ needs.revisions.outputs.tip }}
+        run: |
+          set -euo pipefail
+          export GH_REPO="$GITHUB_REPOSITORY"
+          tip=$(gh api "repos/$GH_REPO/git/ref/heads/omw/develop" --jq .object.sha)
+          if [[ "$tip" != "$TARGET" ]]; then echo "Superseded by $tip"; exit 0; fi
+          beta=$(curl -fsS --retry 3 https://registry.npmjs.org/-/package/openclaw/dist-tags | jq -er .beta)
+          [[ "$beta" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
+          modern="v$beta.omw.$GITHUB_RUN_NUMBER"
+          normal=$(gh release view "$modern" --json isDraft,isPrerelease,targetCommitish,tagName)
+          jq -e --arg target "$TARGET" --arg tag "$modern" '.isDraft == false and .isPrerelease == true and .targetCommitish == $target and .tagName == $tag' <<< "$normal"
+          source=$(gh api "repos/openclaw/openclaw/commits/v$beta" --jq .sha)
+          source_version=$(gh api "repos/$GH_REPO/contents/package.json?ref=$TARGET" --jq .content | base64 -d | jq -er .version)
+          test "$source_version" = "$beta"
+          existing=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[] | select(.draft == false and ((.body // "") | contains("OMW node supervisor compatibility carrier"))) | .id')
+          if [[ -n "$existing" ]]; then echo "Node compatibility carrier already published"; exit 0; fi
+          cd node-compatibility
+          version="${beta%%-*}-omw.$((GITHUB_RUN_NUMBER - 1))"
+          test "$(tar -xOzf openclaw.tgz package/package.json | jq -er .version)" = "$version"
+          tar -xOzf openclaw.tgz package/dist/build-info.json | jq -e --arg target "$TARGET" --arg version "$version" '.commit == $target and .version == $version'
+          sha256sum openclaw.tgz > SHA256SUMS
+          tag="v$version"
+          # The old parser refuses prereleases and requires the exact legacy
+          # tag and asset URL. Never advertise this carrier as Stable latest.
+          if gh release view "$tag" >/dev/null 2>&1; then echo "Conflicting existing carrier tag $tag"; exit 1; fi
+          tip=$(gh api "repos/$GH_REPO/git/ref/heads/omw/develop" --jq .object.sha)
+          if [[ "$tip" != "$TARGET" ]]; then echo "Superseded by $tip"; exit 0; fi
+          gh release create "$tag" --target "$TARGET" --latest=false \
+            --title "OpenClaw legacy node supervisor compatibility carrier $version" \
+            --notes "OMW node supervisor compatibility carrier. OMW updater compatibility bridge. Old node supervisors only; not a normal Stable/Beta/Dev release. Upstream v$beta ($source), exact fork source $TARGET; full normal Beta $modern. Native qualified package run $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID." \
             openclaw.tgz SHA256SUMS
