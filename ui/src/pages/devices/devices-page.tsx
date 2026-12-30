@@ -696,12 +696,20 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       return undefined;
     }
     try {
-      const result = await client.request<unknown>("node.invoke", {
+      const updatingPlugin = operation === "plugins.update";
+      const invoke = {
         nodeId: request.nodeId,
         command: request.command,
         params: request.params,
         idempotencyKey: generateUUID(),
-      });
+      };
+      const result = updatingPlugin
+        ? await client.request<unknown>(
+            "node.invoke",
+            { ...invoke, timeoutMs: 125_000 },
+            { timeoutMs: 130_000 },
+          )
+        : await client.request<unknown>("node.invoke", invoke);
       if (!gatewayBinding.isCurrent(scope) || !eligible()) {
         return undefined;
       }

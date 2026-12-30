@@ -1,8 +1,9 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
 import { SettingsSection } from "../../components/solid/settings-ui.tsx";
+import { registerDevicesEnglish } from "../../i18n/locales/en-devices.ts";
 import { formatRelativeTimestamp } from "../../lib/format.ts";
-import { t } from "../../lib/reactive/i18n.ts";
+import { t, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
 import {
   MANAGED_GATEWAY_ADMIN_COMMAND,
   MANAGED_GATEWAY_LIFECYCLE_COMMAND,
@@ -14,6 +15,8 @@ import {
   type ManagedPlugin,
   type ManagedSecret,
 } from "./managed-gateway-model.ts";
+
+registerEnglishCatalog(registerDevicesEnglish);
 
 const SECRET_INPUT_PROPS = {
   autocomplete: "off",
@@ -78,7 +81,11 @@ export function ManagedGatewayPanel(props: {
     });
     const next = parseLifecycleState(payload);
     if (!next) {
+      setState(undefined);
       setSharedRoot(undefined);
+      setPlugins(undefined);
+      setSecrets(undefined);
+      setConfirmDelete(undefined);
       // A disposed/superseded panel also lands here; setting its local notice is harmless.
       setNotice(action === "status" ? "failed" : "unconfirmed");
       return;
