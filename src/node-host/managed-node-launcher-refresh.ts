@@ -104,11 +104,12 @@ export async function canRefreshOwnedNodeLauncher(): Promise<boolean> {
  * working directory, credentials, pairing and state. The same native user manager restarts it.
  * No new transient or permanent service is created. New supervisor commits pending role on ready.
  */
-export async function refreshOwnedNodeLauncherForRole(params: {
-  request: ManagedNodeConversionRequest;
-  role: ManagedNodeRole;
+type LauncherRefreshParams = {
   beforeRestart: () => Promise<void>;
-}): Promise<void> {
+  conversion?: { request: ManagedNodeConversionRequest; role: ManagedNodeRole };
+};
+
+export async function refreshOwnedNodeLauncher(params: LauncherRefreshParams): Promise<void> {
   const { selectedEnv, target, command, updatedArgs, account } = await discoverOwnedNodeLauncher();
   const runtimeDirectory = path.join(resolveStateDir(selectedEnv), "node-runtime");
   await withSystemdDefinitionMutation(
@@ -122,12 +123,14 @@ export async function refreshOwnedNodeLauncherForRole(params: {
         throw new Error("The node launch definition changed during refresh.");
       let pending = false;
       try {
-        stagePendingLocalNodeRole(runtimeDirectory, {
-          requestId: params.request.requestId,
-          expectedMode: params.request.expectedMode,
-          role: params.role,
-        });
-        pending = true;
+        if (params.conversion) {
+          stagePendingLocalNodeRole(runtimeDirectory, {
+            requestId: params.conversion.request.requestId,
+            expectedMode: params.conversion.request.expectedMode,
+            role: params.conversion.role,
+          });
+          pending = true;
+        }
         const content = replaceSystemdServiceExecStart(
           snapshot.contents.toString("utf8"),
           updatedArgs,
@@ -150,10 +153,22 @@ export async function refreshOwnedNodeLauncherForRole(params: {
         if (result.code !== 0)
           throw new Error("The existing user-systemd service did not accept restart.");
       } catch (error) {
-        if (pending) clearPendingLocalNodeRole(runtimeDirectory, params.request.requestId);
+        if (pending && params.conversion)
+          clearPendingLocalNodeRole(runtimeDirectory, params.conversion.request.requestId);
         await mutation.restoreAll();
         throw error;
       }
     },
   );
+}
+
+export function refreshOwnedNodeLauncherForRole(params: {
+  request: ManagedNodeConversionRequest;
+  role: ManagedNodeRole;
+  beforeRestart: () => Promise<void>;
+}): Promise<void> {
+  return refreshOwnedNodeLauncher({
+    beforeRestart: params.beforeRestart,
+    conversion: { request: params.request, role: params.role },
+  });
 }

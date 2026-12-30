@@ -251,12 +251,24 @@ export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
         timeoutMs: 30_000,
       });
       if (!result.ok) {
-        conversion.status = {
-          phase: "restarting",
-          mode,
-          reason: "Acceptance unconfirmed; waiting for the device to reconnect.",
-        };
+        const confirmed =
+          result.error?.code === "UNAVAILABLE" || result.error?.code === "INVALID_REQUEST";
+        conversion.status = confirmed
+          ? {
+              phase: "failed",
+              mode,
+              reason: result.error?.message ?? "The device refused conversion.",
+            }
+          : {
+              phase: "restarting",
+              mode,
+              reason: "Acceptance unconfirmed; waiting for the device to reconnect.",
+            };
         invalidateNodeCatalog(context.nodeRegistry);
+        if (confirmed) {
+          fail(conversion.status.reason!);
+          return;
+        }
       }
       respond(true, { requestId: conversion.requestId, phase: "restarting" }, undefined);
     } catch (error) {

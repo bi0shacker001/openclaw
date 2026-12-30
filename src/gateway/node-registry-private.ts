@@ -11,6 +11,7 @@ import {
   isPrivateNodeInvokeCommand,
   NODE_UPDATE_COMMAND,
   NODE_ROLE_CONVERT_COMMAND,
+  NODE_LAUNCHER_REFRESH_COMMAND,
   NODE_WORKER_ENVIRONMENT_STOP_COMMAND,
   NODE_WORKER_PRIVATE_COMMANDS,
   NODE_WORKER_SANDBOX_EXEC_COMMAND,
@@ -1009,6 +1010,38 @@ export function invokeNodeRoleConversion(
   return invokeNodeRegistryCore(
     requireNodeRegistryPrivateState(nodeRegistry),
     { ...params, command: NODE_ROLE_CONVERT_COMMAND },
+    true,
+  );
+}
+
+export function canRequestNodeLauncherRefresh(
+  nodeRegistry: object,
+  node: Pick<NodeSession, "nodeId" | "sessionCommandsCeiling">,
+): boolean {
+  return (
+    node.sessionCommandsCeiling?.includes(NODE_LAUNCHER_REFRESH_COMMAND) === true &&
+    requireNodeRegistryPrivateState(nodeRegistry).context.isCommandAllowed(
+      node.nodeId,
+      NODE_LAUNCHER_REFRESH_COMMAND,
+    )
+  );
+}
+
+export function invokeNodeLauncherRefresh(
+  nodeRegistry: object,
+  params: Pick<
+    NodeInvokeParams,
+    | "nodeId"
+    | "expectedConnId"
+    | "expectedPairingGeneration"
+    | "params"
+    | "timeoutMs"
+    | "isDispatchAuthorized"
+  >,
+) {
+  return invokeNodeRegistryCore(
+    requireNodeRegistryPrivateState(nodeRegistry),
+    { ...params, command: NODE_LAUNCHER_REFRESH_COMMAND },
     true,
   );
 }

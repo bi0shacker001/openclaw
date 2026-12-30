@@ -33,6 +33,7 @@ import {
   NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
   NODE_UPDATE_COMMAND,
   NODE_ROLE_CONVERT_COMMAND,
+  NODE_LAUNCHER_REFRESH_COMMAND,
 } from "../infra/node-commands.js";
 import { logInfo } from "../logger.js";
 import { redactRegisteredSecretValues } from "../logging/secret-redaction-registry.js";
@@ -547,6 +548,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         void requestUpdate(payload);
         return;
       }
+      if (payload?.command === NODE_LAUNCHER_REFRESH_COMMAND) {
+        void requestLauncherRefresh(payload);
+        return;
+      }
       if (payload?.command === NODE_ROLE_CONVERT_COMMAND) {
         void requestRoleConversion(payload);
         return;
@@ -868,6 +873,77 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   }
 
   let roleConversionInProgress = false;
+
+  async function pauseForLauncherControl(): Promise<void> {
+    await autoUpdateStart?.catch(() => undefined);
+    await autoUpdater?.stop();
+    autoUpdater = undefined;
+    autoUpdateStart = undefined;
+    if (stopping || !(await activeRuntime.tryPauseForUpdate())) {
+      throw new Error("Wait for active work on this device to finish, then retry.");
+    }
+  }
+
+  async function requestLauncherRefresh(frame: NodeInvokeRequestPayload): Promise<void> {
+    const responder = createNodeInvokeResponder(client, frame);
+    const payload = safeParseJsonRecord(frame.paramsJSON ?? "");
+    const requestId = payload?.requestId;
+    if (
+      !payload ||
+      Object.keys(payload).length !== 1 ||
+      typeof requestId !== "string" ||
+      !/^[a-f0-9-]{36}$/u.test(requestId)
+    ) {
+      await responder.error("INVALID_REQUEST", "An exact launcher refresh request ID is required.");
+      return;
+    }
+    if (
+      stopping ||
+      roleConversionInProgress ||
+      supportsNodeHostLauncherRoleConversion() ||
+      !preparedRuntime.manifest.commands.includes(NODE_LAUNCHER_REFRESH_COMMAND)
+    ) {
+      await responder.error(
+        "UNAVAILABLE",
+        "The existing node launcher is not refreshable or is already current.",
+      );
+      return;
+    }
+    roleConversionInProgress = true;
+    let accepted = false;
+    try {
+      // Prevent an ordinary automatic update racing the native service rebind.
+      await pauseForLauncherControl();
+      const { refreshOwnedNodeLauncher } = await import("./managed-node-launcher-refresh.js");
+      await refreshOwnedNodeLauncher({
+        beforeRestart: async () => {
+          accepted = true;
+          await responder.json({ requestId, phase: "restarting" });
+        },
+      });
+      void finish(0);
+    } catch (error) {
+      roleConversionInProgress = false;
+      if (accepted) {
+        await client
+          .request(
+            "node.event",
+            buildNodeEventParams("node.update.status", {
+              requestId,
+              phase: "failed",
+              targetVersion: VERSION,
+              reason:
+                "The existing service launcher could not be refreshed; previous service retained.",
+            }),
+          )
+          .catch(() => undefined);
+      } else await responder.error("UNAVAILABLE", formatErrorMessage(error));
+      if (!stopping) {
+        activeRuntime.resumeAfterUpdate();
+        void startAutoUpdate().catch(() => undefined);
+      }
+    }
+  }
   async function requestRoleConversion(frame: NodeInvokeRequestPayload): Promise<void> {
     const responder = createNodeInvokeResponder(client, frame);
     if (
@@ -893,6 +969,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
           path.join(resolveStateDir(process.env), "node-runtime"),
         ),
       });
+      await pauseForLauncherControl();
       if (role.mode === "managed") {
         const { commissionManagedGatewayProfile } =
           await import("./managed-gateway-profile-commission.js");
@@ -936,11 +1013,22 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
           )
           .catch(() => undefined);
       } else await responder.error("UNAVAILABLE", formatErrorMessage(error));
+      if (!stopping) {
+        activeRuntime.resumeAfterUpdate();
+        void startAutoUpdate().catch(() => undefined);
+      }
     }
   }
 
   async function requestUpdate(frame: NodeInvokeRequestPayload): Promise<void> {
     const responder = createNodeInvokeResponder(client, frame);
+    if (roleConversionInProgress) {
+      await responder.error(
+        "UNAVAILABLE",
+        "The node launcher is restarting; retry after it reconnects.",
+      );
+      return;
+    }
     const payload = safeParseJsonRecord(frame.paramsJSON ?? "");
     const targetVersion = payload?.targetVersion;
     const devSource =
@@ -967,6 +1055,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   }
 
   async function startAutoUpdate(): Promise<void> {
+    if (roleConversionInProgress) return;
     autoUpdateStart ??= import("./auto-update.js").then(({ startNodeHostAutoUpdate }) => {
       if (!autoUpdateAbort.signal.aborted) {
         autoUpdater = startNodeHostAutoUpdate({

@@ -299,15 +299,15 @@ export async function prepareNodeHostRuntime(params?: {
       () => true,
       () => false,
     ));
+  const localRoleEligible =
+    !params?.ephemeral && process.platform === "linux" && (process.getuid?.() ?? 0) > 0;
+  const launcherRefresh =
+    localRoleEligible &&
+    !supportsNodeHostLauncherRoleConversion() &&
+    isNodeHostLauncherChild() &&
+    (await (await import("./managed-node-launcher-refresh.js")).canRefreshOwnedNodeLauncher());
   const roleConversion =
-    !params?.ephemeral &&
-    process.platform === "linux" &&
-    (process.getuid?.() ?? 0) > 0 &&
-    (supportsNodeHostLauncherRoleConversion() ||
-      (isNodeHostLauncherChild() &&
-        (await (
-          await import("./managed-node-launcher-refresh.js")
-        ).canRefreshOwnedNodeLauncher())));
+    localRoleEligible && (supportsNodeHostLauncherRoleConversion() || launcherRefresh);
   const buildManifest = (pluginManifest: typeof pluginNodeHost) =>
     buildNodeHostManifest({
       pluginManifest,
@@ -319,6 +319,7 @@ export async function prepareNodeHostRuntime(params?: {
       ephemeral: params?.ephemeral === true,
       selfUpdate: isNodeHostLauncherChild() && params?.ephemeral !== true,
       roleConversion,
+      launcherRefresh,
       managedGatewayControl: params?.managedGatewayControl === true,
       pathEnv,
     });
