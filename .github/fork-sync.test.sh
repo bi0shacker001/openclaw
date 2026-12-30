@@ -153,7 +153,8 @@ assert scope["integrated_original"](backport,parents,not_ancestor) is None
 PYTEST
 before=$(state)
 sync_run
-test ! -s "$GITHUB_OUTPUT"
+grep -qx 'commits=\[\]' "$GITHUB_OUTPUT"
+grep -qx "tip=$(git rev-parse HEAD)" "$GITHUB_OUTPUT"
 test "$before" = "$(state)"
 # Native bot-authored upstream marker cannot clear a held conflict; developer review can.
 GIT_COMMITTER_EMAIL=41898282+github-actions[bot]@users.noreply.github.com git commit -q --allow-empty -m "untrusted upstream marker" --trailer "Upstream-Resolved: $conflict"
