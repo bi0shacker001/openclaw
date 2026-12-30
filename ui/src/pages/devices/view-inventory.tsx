@@ -36,6 +36,7 @@ import { HostPressure, HostStats } from "./host-stats.tsx";
 import {
   MANAGED_GATEWAY_ADMIN_COMMAND,
   MANAGED_GATEWAY_LIFECYCLE_COMMAND,
+  MANAGED_GATEWAY_TERMINAL_COMMAND,
   managedGatewayAgentId,
   type ManagedGatewayCommand,
 } from "./managed-gateway-model.ts";
@@ -374,7 +375,9 @@ function InventoryEntry(props: {
     canAdmin: props.devices.canAdmin,
     canManagePairing: props.devices.canManagePairing,
   });
-  const managedAgent = (command: ManagedGatewayCommand) =>
+  const managedAgent = (
+    command: ManagedGatewayCommand | typeof MANAGED_GATEWAY_TERMINAL_COMMAND,
+  ) =>
     props.devices.onManagedGatewayInvoke
       ? managedGatewayAgentId(props.entry.node, managedAccess(), command)
       : undefined;
@@ -609,6 +612,16 @@ function InventoryEntry(props: {
             agentId={agentId}
             lifecycle
             admin={managedAdminAgent() === agentId}
+            openTerminal={
+              props.devices.onManagedTerminalOpen &&
+              managedAgent(MANAGED_GATEWAY_TERMINAL_COMMAND) === agentId
+                ? () =>
+                    props.devices.onManagedTerminalOpen?.({
+                      nodeId: props.entry.node?.nodeId ?? "",
+                      agentId,
+                    }) ?? Promise.resolve(false)
+                : undefined
+            }
             invoke={(request) =>
               props.devices.onManagedGatewayInvoke?.(request) ?? Promise.resolve(undefined)
             }

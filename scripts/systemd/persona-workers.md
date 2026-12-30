@@ -155,6 +155,16 @@ child CLI stdin, not argv or the returned result. Plugin update uses only the
 child's own tracked native update action. The child must already be running;
 this operation does not start it.
 
+An administrator can open an interactive terminal on the exact bound managed
+persona through the native `terminal.open` method with `{ "nodeId": "<node>",
+"agentId": "<bound agent>", "cols": <n>, "rows": <n> }`. The node starts the
+persona account's own shell in its private workspace; the request cannot carry
+a command or path, cannot be combined with `sessionKey` or `catalog`, and never
+falls back to a Gateway-local terminal. The existing terminal enablement and
+launch policy still apply, and the binding is checked again just before the
+relay is dispatched. `gateway.terminal.v1` is advertised only for this
+purpose and is refused by generic `node.invoke`.
+
 A managed persona may also have a separate shared directory provisioned with
 the ordinary service account/group or ACL and labelled for the existing
 service policy. Set `OPENCLAW_MANAGED_GATEWAY_SHARED_ROOT=<absolute directory>`

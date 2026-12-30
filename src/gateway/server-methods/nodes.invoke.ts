@@ -17,6 +17,7 @@ import {
   NODE_MANAGED_GATEWAY_ADMIN_COMMAND,
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
   NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
+  NODE_MANAGED_GATEWAY_TERMINAL_COMMAND,
 } from "../../infra/node-commands.js";
 import { parseManagedGatewayAdminRequest } from "../../node-host/managed-gateway-admin.js";
 import { awaitWithinDeadline, ABSOLUTE_DEADLINE_EXPIRED } from "../../utils/absolute-deadline.js";
@@ -165,6 +166,15 @@ export const nodeInvokeHandlers: GatewayRequestHandlers = {
         {
           details: { command },
         },
+      );
+      return;
+    }
+    if (command === NODE_MANAGED_GATEWAY_TERMINAL_COMMAND) {
+      respondError(
+        respond,
+        ErrorCodes.INVALID_REQUEST,
+        "node.invoke does not allow managed terminals; use terminal.open",
+        { details: { command } },
       );
       return;
     }

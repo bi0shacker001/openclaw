@@ -3,6 +3,8 @@ import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
 
 export const MANAGED_GATEWAY_LIFECYCLE_COMMAND = "gateway.lifecycle.v1";
 export const MANAGED_GATEWAY_ADMIN_COMMAND = "gateway.admin.v1";
+/** Advertised for eligibility only; opened through terminal.open, never node.invoke. */
+export const MANAGED_GATEWAY_TERMINAL_COMMAND = "gateway.terminal.v1";
 
 export type ManagedGatewayCommand =
   | typeof MANAGED_GATEWAY_LIFECYCLE_COMMAND
@@ -20,7 +22,7 @@ export type ManagedGatewayInvokeRequest = {
 export function managedGatewayAgentId(
   node: NodeListNode | undefined,
   access: { connected: boolean; canAdmin: boolean; canManagePairing: boolean },
-  command: ManagedGatewayCommand,
+  command: ManagedGatewayCommand | typeof MANAGED_GATEWAY_TERMINAL_COMMAND,
 ): string | undefined {
   const agentId = node?.managedBindingAgentId;
   if (

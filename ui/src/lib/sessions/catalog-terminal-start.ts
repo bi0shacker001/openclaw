@@ -25,10 +25,29 @@ function discard(terminal: PreparedTerminal): void {
   terminal.connection.dispose();
 }
 
-export async function prepareCatalogTerminal(
+export function prepareCatalogTerminal(
   client: TerminalGatewayClient,
   params: SessionsCatalogStartTerminalParams,
   isCurrent: () => boolean,
+): Promise<TerminalOpenResult> {
+  return prepareTerminal(client, isCurrent, (connection, sink) => connection.start(params, sink));
+}
+
+/** Opens the exact selected managed persona's terminal; the Gateway never falls back to a local shell. */
+export function prepareManagedTerminal(
+  client: TerminalGatewayClient,
+  target: { nodeId: string; agentId: string },
+  isCurrent: () => boolean,
+): Promise<TerminalOpenResult> {
+  return prepareTerminal(client, isCurrent, (connection, sink) =>
+    connection.open({ nodeId: target.nodeId, agentId: target.agentId, cols: 80, rows: 24 }, sink),
+  );
+}
+
+async function prepareTerminal(
+  client: TerminalGatewayClient,
+  isCurrent: () => boolean,
+  open: (connection: TerminalConnection, sink: TerminalSink) => Promise<TerminalOpenResult>,
 ): Promise<TerminalOpenResult> {
   if (!isCurrent()) {
     throw new Error(t("terminal.startCancelled"));
@@ -42,7 +61,7 @@ export async function prepareCatalogTerminal(
   let sink: TerminalSink | null = null;
   let exit: Parameters<TerminalSink["onExit"]>[0] | null = null;
   try {
-    const result = await connection.start(params, {
+    const result = await open(connection, {
       onData: (data) => (sink ? sink.onData(data) : void output.push(data)),
       onReplay: (replay) => {
         if (sink) {

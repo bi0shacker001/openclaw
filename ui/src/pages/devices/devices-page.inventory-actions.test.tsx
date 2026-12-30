@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { pathForTerminalSession } from "../../app-route-paths.ts";
 import { t } from "../../i18n/index.ts";
 import { openDeviceDisclosures } from "../../test-helpers/devices-view.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -321,6 +323,101 @@ describe("Devices inventory actions", () => {
         expect(page.container.textContent).toContain(t("devices.managedGateway.failed")),
       );
       expect(page.container.textContent).not.toContain("State: running");
+    });
+
+    describe("Open Terminal", () => {
+      const TERMINAL = "gateway.terminal.v1";
+      const opened = { sessionId: "term-1", agentId: "purrcilla", shell: "/bin/bash", cwd: "/srv" };
+      const terminalButtons = (container: ParentNode) =>
+        [...container.querySelectorAll("button")].filter(
+          (candidate) => candidate.textContent?.trim() === t("terminal.open"),
+        );
+      const mountTerminal = (
+        nodes: Array<Record<string, unknown>>,
+        scopes: string[],
+        open: () => unknown,
+      ) => {
+        const request = vi.fn(async (method: string, _params?: unknown, _options?: unknown) =>
+          method === "node.list"
+            ? { nodes }
+            : method === "terminal.open"
+              ? open()
+              : responseFor(method),
+        );
+        const client = {
+          request,
+          addEventListener: () => () => undefined,
+          forceReconnect: vi.fn(),
+        } as unknown as GatewayBrowserClient;
+        const fixture = gatewayFixture(gatewaySnapshot(client, true, ["terminal.open"], scopes));
+        return { request, page: mountPage(fixture, { nodes }) };
+      };
+
+      it("opens the selected node and persona in the existing terminal route", async () => {
+        const nodes = [{ ...managed, commands: [LIFECYCLE, ADMIN, TERMINAL] }];
+        const { request, page } = mountTerminal(nodes, admin, () => opened);
+        await waitForSolid(() => expect(page.container.textContent).toContain("Purrcilla"));
+        openDeviceDisclosures(page.container);
+        await waitForSolid(() => expect(terminalButtons(page.container)).toHaveLength(1));
+
+        button(page.container, t("terminal.open")).click();
+
+        await waitForSolid(() =>
+          expect(page.navigate).toHaveBeenCalledWith("terminal", {
+            pathname: pathForTerminalSession("term-1", ""),
+            search: "",
+            hash: "",
+          }),
+        );
+        expect(request.mock.calls.filter(([method]) => method === "terminal.open")).toEqual([
+          [
+            "terminal.open",
+            { nodeId: "managed-node", agentId: "purrcilla", cols: 80, rows: 24 },
+            expect.anything(),
+          ],
+        ]);
+        expect(invokes(request)).toHaveLength(0);
+      });
+
+      it("stays on the page and reports failure when the Gateway refuses", async () => {
+        const nodes = [{ ...managed, commands: [LIFECYCLE, ADMIN, TERMINAL] }];
+        const { page } = mountTerminal(nodes, admin, () => {
+          throw new Error("terminal requires the exact current managed persona binding");
+        });
+        await waitForSolid(() => expect(page.container.textContent).toContain("Purrcilla"));
+        openDeviceDisclosures(page.container);
+        await waitForSolid(() => expect(terminalButtons(page.container)).toHaveLength(1));
+
+        button(page.container, t("terminal.open")).click();
+
+        await waitForSolid(() =>
+          expect(page.container.textContent).toContain(t("devices.managedGateway.failed")),
+        );
+        expect(page.navigate).not.toHaveBeenCalled();
+      });
+
+      it("offers the action only to admins for the exact advertised persona", async () => {
+        const open = vi.fn(() => opened);
+        const unadvertised = mountTerminal([managed], admin, open);
+        await waitForSolid(() => expect(unadvertised.page.container.textContent).toContain("Purr"));
+        openDeviceDisclosures(unadvertised.page.container);
+        await waitForSolid(() =>
+          expect(unadvertised.page.container.textContent).toContain(
+            t("devices.managedGateway.title"),
+          ),
+        );
+        expect(terminalButtons(unadvertised.page.container)).toHaveLength(0);
+
+        const nonAdmin = mountTerminal(
+          [{ ...managed, commands: [LIFECYCLE, ADMIN, TERMINAL] }],
+          ["operator.read", "operator.pairing"],
+          open,
+        );
+        await waitForSolid(() => expect(nonAdmin.page.container.textContent).toContain("Purr"));
+        openDeviceDisclosures(nonAdmin.page.container);
+        expect(terminalButtons(nonAdmin.page.container)).toHaveLength(0);
+        expect(open).not.toHaveBeenCalled();
+      });
     });
   });
 

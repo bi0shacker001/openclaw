@@ -5,6 +5,7 @@ import { NODE_CLAUDE_SKILLS_MESSAGE_BYTES } from "../infra/node-claude-skill-pro
 import {
   NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
   NODE_DUPLEX_INVOKE_IDLE_TIMEOUT_MS,
+  NODE_MANAGED_GATEWAY_TERMINAL_COMMAND,
   NODE_WORKER_BUNDLE_INSTALL_COMMAND,
   NODE_WORKER_SANDBOX_EXEC_COMMAND,
   NODE_WORKER_SUPERVISOR_LAUNCH_COMMAND,
@@ -558,8 +559,14 @@ export async function prepareNodeHostRuntime(params?: {
               frame.command === NODE_AGENT_CLI_CLAUDE_RUN_COMMAND &&
               requestsClaudeNodeSkillRuntime(frame.paramsJSON);
             const sandboxExec = frame.command === NODE_WORKER_SANDBOX_EXEC_COMMAND;
+            const managedTerminal =
+              frame.command === NODE_MANAGED_GATEWAY_TERMINAL_COMMAND &&
+              params?.managedGatewayControl === true;
             const duplexCommand =
-              claudeSkills || sandboxExec || isRegisteredNodeHostCommandDuplex(frame.command);
+              claudeSkills ||
+              sandboxExec ||
+              managedTerminal ||
+              isRegisteredNodeHostCommandDuplex(frame.command);
             const progressEnabled = duplexCommand || frame.command === NODE_DESKTOP_STREAM_COMMAND;
             const input: NodeInvokeInputTarget | undefined = duplexCommand
               ? {
@@ -667,6 +674,7 @@ export async function prepareNodeHostRuntime(params?: {
                   : {}),
                 desktopHostConfig,
                 managedDesktop,
+                ...(managedTerminal ? { managedTerminal } : {}),
                 ...(progress ? { emitProgress: (text) => progress.write(text) } : {}),
                 installedAppsSharingEnabled,
                 pluginCommandContext,

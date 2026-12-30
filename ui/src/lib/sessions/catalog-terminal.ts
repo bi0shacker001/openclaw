@@ -5,7 +5,10 @@ import type {
 import { pathForRoute } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
-import type { TerminalGatewayClient } from "../../components/terminal/terminal-connection.ts";
+import type {
+  TerminalGatewayClient,
+  TerminalOpenResult,
+} from "../../components/terminal/terminal-connection.ts";
 import { catalogSessionSearch, type CatalogSessionKey } from "./catalog-key.ts";
 
 export function openCatalogSessionInTerminal(
@@ -26,6 +29,17 @@ export function openCatalogSessionInTerminal(
     search: catalogSessionSearch(key),
     hash: "",
   });
+}
+
+export async function startManagedTerminal(
+  client: TerminalGatewayClient,
+  target: { nodeId: string; agentId: string },
+  isCurrent: () => boolean,
+): Promise<TerminalOpenResult> {
+  const { prepareManagedTerminal } = await retryControlUiImport(
+    () => import("./catalog-terminal-start.ts"),
+  );
+  return prepareManagedTerminal(client, target, isCurrent);
 }
 
 export async function startCatalogSessionInTerminal(

@@ -11,6 +11,7 @@ import {
   NODE_MANAGED_GATEWAY_ADMIN_COMMAND,
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
   NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
+  NODE_MANAGED_GATEWAY_TERMINAL_COMMAND,
 } from "../../infra/node-commands.js";
 import * as nodeInvokePluginPolicy from "../node-invoke-plugin-policy.js";
 import * as nodeRegistryPrivate from "../node-registry-private.js";
@@ -989,6 +990,28 @@ describe("node.invoke APNs wake path", () => {
       requestParams: { nodeId: "managed-node", command, params },
     });
     expect(firstRespondCall(respond)[0]).toBe(false);
+    expect(nodeRegistry.invoke).not.toHaveBeenCalled();
+  });
+
+  it("never relays the managed terminal command through generic node.invoke", async () => {
+    const command = NODE_MANAGED_GATEWAY_TERMINAL_COMMAND;
+    const nodeRegistry = mockNode(
+      () => ({ nodeId: "managed-node", commands: [command], platform: "linux" }),
+      { ok: true, payloadJSON: "{}" },
+    );
+    const respond = await invokeNode({
+      nodeRegistry,
+      client: createOperatorClient({ scopes: ["operator.admin"] }),
+      requestParams: {
+        nodeId: "managed-node",
+        command,
+        params: { agentId: "synthetic", cols: 80, rows: 24 },
+      },
+    });
+    expect(firstRespondCall(respond)[0]).toBe(false);
+    expect(firstRespondCall(respond)[2]).toMatchObject({
+      message: "node.invoke does not allow managed terminals; use terminal.open",
+    });
     expect(nodeRegistry.invoke).not.toHaveBeenCalled();
   });
 

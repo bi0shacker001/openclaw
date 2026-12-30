@@ -8,6 +8,7 @@ import { createEffect, createMemo, createSignal, latest, onSettled, Show } from 
 import { GATEWAY_EVENT_DEVICE_PAIR_CHANGED } from "../../../../src/gateway/events.js";
 import type { PresenceEntry } from "../../api/types.ts";
 import { subtitleForRoute, titleForRoute } from "../../app-navigation.ts";
+import { pathForTerminalSession } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context-types.ts";
 import {
   hasOperatorAdminAccess,
@@ -43,6 +44,7 @@ import { useGatewayPage, type GatewayPageChange } from "../../lib/reactive/gatew
 import { t } from "../../lib/reactive/i18n.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
 import { useVisiblePoll } from "../../lib/reactive/visible-poll.ts";
+import { startManagedTerminal } from "../../lib/sessions/catalog-terminal.ts";
 import { canReadSystemInfo, readSystemInfo } from "../../lib/system-info.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { createDevicesDialogs } from "./devices-dialogs.ts";
@@ -51,6 +53,7 @@ import { createDevicePolicyActions } from "./devices-policy-actions.ts";
 import { createDevicePolicyReads, devicePolicyViewProps } from "./devices-policy-reads.ts";
 import {
   MANAGED_GATEWAY_ADMIN_COMMAND,
+  MANAGED_GATEWAY_TERMINAL_COMMAND,
   managedGatewayAgentId,
   type ManagedGatewayInvokeRequest,
 } from "./managed-gateway-model.ts";
@@ -745,6 +748,42 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     }
   }
 
+  /** Opens only the selected node/persona pair; any stale or refused result leaves the page untouched. */
+  async function openManagedTerminal(target: {
+    nodeId: string;
+    agentId: string;
+  }): Promise<boolean> {
+    const state = dataState;
+    const scope = gatewayBinding.capture();
+    const client = gatewayBinding.client;
+    const eligible = () =>
+      dataState === state &&
+      gatewayBinding.client === client &&
+      managedGatewayAgentId(
+        state.nodes.find((entry) => entry.nodeId === target.nodeId),
+        { connected: gatewayBinding.connected, canAdmin, canManagePairing },
+        MANAGED_GATEWAY_TERMINAL_COMMAND,
+      ) === target.agentId;
+    if (!scope || !client || !eligible()) {
+      return false;
+    }
+    const isCurrent = () => gatewayBinding.isCurrent(scope) && eligible();
+    try {
+      const result = await startManagedTerminal(client, target, isCurrent);
+      if (!isCurrent()) {
+        return false;
+      }
+      context.navigate("terminal", {
+        pathname: pathForTerminalSession(result.sessionId, context.basePath),
+        search: "",
+        hash: "",
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function viewProps(): DevicesProps {
     const devices = pageData.read();
     const { state: config, canPatch } = configRead();
@@ -808,6 +847,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       onInventoryRemove: (entry) => void dialogs.confirmInventoryRemoval({ kind: "entry", entry }),
       onNodeUpdate: requestNodeUpdate,
       onManagedGatewayInvoke: invokeManagedGateway,
+      onManagedTerminalOpen: openManagedTerminal,
       onInventoryCleanup: (entries) => {
         if (entries.length > 0) {
           void dialogs.confirmInventoryRemoval({ kind: "stale", entries });

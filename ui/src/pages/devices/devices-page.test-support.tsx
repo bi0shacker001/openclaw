@@ -133,6 +133,7 @@ export function mountPage(
   const configListeners = new Set<() => void>();
   const reloadConfig = vi.fn(async () => undefined);
   const refreshConfig = vi.fn(async () => undefined);
+  const navigate = vi.fn();
   const router = createRouter({
     routes: [
       definePage({ id: "devices", path: "/devices", component: () => ({}) }),
@@ -145,6 +146,7 @@ export function mountPage(
     },
     basePath: "",
     router,
+    navigate,
     runtimeConfig: runtimeConfig ?? {
       get canPatch() {
         return canCallGatewayMethod(fixture.source.snapshot, "config.patch", "operator.admin");
@@ -187,6 +189,7 @@ export function mountPage(
     config: context.runtimeConfig.state,
     reloadConfig,
     refreshConfig,
+    navigate,
     publishConfig: () => configListeners.forEach((listener) => listener()),
     router,
     dispose,
