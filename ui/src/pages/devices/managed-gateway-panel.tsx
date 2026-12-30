@@ -37,6 +37,7 @@ export function ManagedGatewayPanel(props: {
   invoke: (request: ManagedGatewayInvokeRequest) => Promise<unknown | undefined>;
 }) {
   const [state, setState] = createSignal<ManagedLifecycleState>();
+  const [sharedRoot, setSharedRoot] = createSignal<string>();
   const [busy, setBusy] = createSignal(false);
   const [notice, setNotice] = createSignal<Notice>();
   const [restartRequired, setRestartRequired] = createSignal(false);
@@ -77,11 +78,15 @@ export function ManagedGatewayPanel(props: {
     });
     const next = parseLifecycleState(payload);
     if (!next) {
+      setSharedRoot(undefined);
       // A disposed/superseded panel also lands here; setting its local notice is harmless.
       setNotice(action === "status" ? "failed" : "unconfirmed");
       return;
     }
     setState(next);
+    setSharedRoot(
+      isRecord(payload) && typeof payload.sharedRoot === "string" ? payload.sharedRoot : undefined,
+    );
     if (next !== "started") {
       setPlugins(undefined);
       setSecrets(undefined);
@@ -174,6 +179,11 @@ export function ManagedGatewayPanel(props: {
           <span class="settings-row__title" role="status">
             {t("devices.managedGateway.state", { state: stateLabel() })}
           </span>
+          <Show when={sharedRoot()}>
+            <span class="settings-row__desc">
+              {t("devices.managedGateway.sharedRoot", { path: sharedRoot() ?? "" })}
+            </span>
+          </Show>
           <Show when={restartRequired()}>
             <span class="settings-row__desc">{t("devices.managedGateway.restartRequired")}</span>
           </Show>

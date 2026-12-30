@@ -195,6 +195,7 @@ const enDevices = {
     managedGateway: {
       title: "Subordinate Gateway",
       state: "State: {state}",
+      sharedRoot: "Shared workspace: {path}",
       stateUnknown: "not checked",
       stateStopped: "stopped",
       stateStarted: "running",
