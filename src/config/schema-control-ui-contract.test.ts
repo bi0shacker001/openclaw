@@ -118,3 +118,16 @@ it("keeps native command settings editable as tri-state controls", () => {
     });
   }
 });
+
+it("keeps native browser session policy fields editable in Gateway config", () => {
+  const analysis = analyze();
+  const age = "gateway.auth.browserLogin.sessionMaxAgeSeconds";
+  const refresh = "gateway.auth.browserLogin.requestOfflineAccess";
+  for (const path of [age, refresh]) {
+    expect(isPathUnsupported(path, analysis.unsupportedPaths)).toBe(false);
+  }
+  expect(analysis.schema && schemaAtPath(analysis.schema, age)).toMatchObject({ type: "integer" });
+  expect(analysis.schema && schemaAtPath(analysis.schema, refresh)).toMatchObject({
+    type: "boolean",
+  });
+});

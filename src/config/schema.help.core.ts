@@ -180,6 +180,12 @@ export const CORE_FIELD_HELP: Record<string, string> = {
     "Maps verified trusted-proxy or Tailscale identities to connection-only operator scope grants. Email keys match case-insensitively; grants augment device scopes before the connection scope cap is applied.",
   "gateway.auth.rateLimit":
     "Login/auth attempt throttling controls to reduce credential brute-force risk at the gateway boundary. Keep enabled in exposed environments and tune thresholds to your traffic baseline.",
+  "gateway.auth.browserLogin":
+    "Session policy for native OIDC or LDAP browser login. Applies only when OPENCLAW_BROWSER_LOGIN_FILE is configured; unset fields retain the private file settings. Changes require a Gateway restart.",
+  "gateway.auth.browserLogin.sessionMaxAgeSeconds":
+    "Absolute maximum browser session age in seconds from sign-in. If unset, use the private login file setting or its 900-second default. OIDC token expiry can end a session earlier without refresh.",
+  "gateway.auth.browserLogin.requestOfflineAccess":
+    "Request the OpenID Connect offline_access scope so the provider can issue a refresh token. Does not extend the absolute session limit. If unset, use the private login file setting or its false default. The provider must allow refresh tokens.",
   "gateway.auth.trustedProxy":
     "Trusted-proxy auth header mapping for upstream identity providers that inject user claims. Use only with known proxy CIDRs and strict header allowlists to prevent spoofed identity headers.",
   "gateway.auth.trustedProxy.delegation":

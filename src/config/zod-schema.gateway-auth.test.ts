@@ -456,3 +456,19 @@ test("validates invited permission only on roles that accept invitations", () =>
     }
   }
 });
+
+test("preserves explicitly chosen nonsecret native browser login settings", () => {
+  const policy = { sessionMaxAgeSeconds: 28800, requestOfflineAccess: false };
+  expect(
+    validated({ gateway: { auth: { browserLogin: policy } } }).gateway?.auth?.browserLogin,
+  ).toEqual(policy);
+  expect(validated({ gateway: { auth: {} } }).gateway?.auth?.browserLogin).toBeUndefined();
+  for (const bad of [0, -1, 1.5]) {
+    expect(accepts({ gateway: { auth: { browserLogin: { sessionMaxAgeSeconds: bad } } } })).toBe(
+      false,
+    );
+  }
+  expect(accepts({ gateway: { auth: { browserLogin: { clientSecret: "not-a-policy" } } } })).toBe(
+    false,
+  );
+});
