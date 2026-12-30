@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { DevicePairSetupCodeResult } from "../../packages/gateway-protocol/src/index.js";
 import { replaceConfigFile } from "../config/config.js";
 import { loadDeviceBootstrapTokenRecords } from "../infra/device-pairing-store.js";
@@ -22,6 +22,28 @@ import {
   startServerWithClient,
   testState,
 } from "./test-helpers.js";
+
+// Stub only the already-verified browser SSO session boundary. The Gateway
+// still performs the real trusted-proxy authorization, QR creation and native
+// signed device bootstrap/handoff/reconnect on its actual socket.
+const nativeLogin = vi.hoisted(() => ({ active: false }));
+vi.mock("./browser-login.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./browser-login.js")>();
+  return {
+    ...actual,
+    browserLogin: () =>
+      nativeLogin.active
+        ? {
+            mobileUrl: "wss://gateway.example.test",
+            user: (req: { headers: { cookie?: string } }) =>
+              req.headers.cookie === "__Host-openclaw-session=fixture-browser"
+                ? "operator@example.test"
+                : undefined,
+            handle: async () => false,
+          }
+        : actual.browserLogin(),
+  };
+});
 
 installGatewayTestHooks({ scope: "suite" });
 
@@ -45,15 +67,37 @@ const HANDOFF_SCOPES = [
   "operator.write",
 ];
 
-test.each(["mobile"] as const)("trusted-proxy %s pairing", async (profile) => {
-  const auth = browserProxyAuth();
+test.each([false, true])("trusted-proxy mobile pairing (native login=%s)", async (native) => {
+  const profile = "mobile" as "mobile" | "node";
+  nativeLogin.active = native;
+  const mobileOrigin = "https://phone.fixture.ts.net";
+  const auth = native
+    ? browserProxyAuth({
+        trustedProxy: {
+          userHeader: "x-openclaw-native-session",
+          allowLoopback: true,
+          allowUsers: ["operator@example.test"],
+        },
+      })
+    : browserProxyAuth();
+  const adminHeaders: Record<string, string> = native
+    ? { ...PROXY_HEADERS, cookie: "__Host-openclaw-session=fixture-browser" }
+    : PROXY_HEADERS;
+  if (native) delete adminHeaders["x-forwarded-user"];
   testState.gatewayAuth = auth;
   await replaceConfigFile({
     nextConfig: {
-      plugins: {
-        entries: { "device-pair": { config: { publicUrl: "wss://fixture.example.invalid:8443" } } },
-      },
+      ...(!native
+        ? {
+            plugins: {
+              entries: {
+                "device-pair": { config: { publicUrl: "wss://fixture.example.invalid:8443" } },
+              },
+            },
+          }
+        : {}),
       gateway: {
+        ...(native ? { publicOrigin: mobileOrigin } : {}),
         auth,
         trustedProxies: ["127.0.0.1"],
         controlUi: { allowedOrigins: [PROXY_HEADERS.origin] },
@@ -61,7 +105,7 @@ test.each(["mobile"] as const)("trusted-proxy %s pairing", async (profile) => {
     },
     afterWrite: { mode: "auto" },
   });
-  const started = await startServerWithClient(undefined, { auth, wsHeaders: PROXY_HEADERS });
+  const started = await startServerWithClient(undefined, { auth, wsHeaders: adminHeaders });
   const sockets = [started.ws];
   try {
     const mintSetup = async (scopes: string[]) => {
@@ -71,7 +115,7 @@ test.each(["mobile"] as const)("trusted-proxy %s pairing", async (profile) => {
         clientId: CONTROL_UI_CLIENT.id,
         clientMode: CONTROL_UI_CLIENT.mode,
       });
-      const ws = await openTrackedWs(started.port, PROXY_HEADERS);
+      const ws = await openTrackedWs(started.port, adminHeaders);
       sockets.push(ws);
       await connectOk(ws, {
         skipDefaultAuth: true,
@@ -96,7 +140,7 @@ test.each(["mobile"] as const)("trusted-proxy %s pairing", async (profile) => {
     expect(result.payload).toMatchObject({
       auth: "trusted-proxy",
       access: "limited",
-      gatewayUrl: "wss://fixture.example.invalid:8443",
+      gatewayUrl: native ? "wss://phone.fixture.ts.net" : "wss://fixture.example.invalid:8443",
     });
     const setup = expectDefined(result.payload, "setup result");
     const payload = decodePairingSetupCode(setup.setupCode);
@@ -112,8 +156,16 @@ test.each(["mobile"] as const)("trusted-proxy %s pairing", async (profile) => {
       ...(profile === "mobile" ? { deviceFamily: "iPhone" } : {}),
       mode: "node" as const,
     };
-    const anonymousHeaders: Record<string, string> = { ...PROXY_HEADERS };
+    const anonymousHeaders: Record<string, string> = { ...adminHeaders };
     delete anonymousHeaders["x-forwarded-user"];
+    delete anonymousHeaders.cookie;
+    if (native) {
+      // A native companion connects to the alternate TLS alias, not the
+      // browser origin or its cookie. The loopback fixture supplies the real
+      // Gateway transport without opening a public port.
+      delete anonymousHeaders.origin;
+      anonymousHeaders.host = "phone.fixture.ts.net";
+    }
     const nodeHeaders = anonymousHeaders;
     const connectDevice = async (
       overrides: Parameters<typeof connectReq>[1],
@@ -203,7 +255,7 @@ test.each(["mobile"] as const)("trusted-proxy %s pairing", async (profile) => {
     for (const authenticatedProxy of [true, false]) {
       const { response: reconnected } = await connectDevice(
         { bootstrapToken: payload.bootstrapToken },
-        authenticatedProxy ? PROXY_HEADERS : anonymousHeaders,
+        authenticatedProxy ? adminHeaders : anonymousHeaders,
       );
       expect(reconnected.ok).toBe(authenticatedProxy);
       if (!authenticatedProxy) {
@@ -218,5 +270,6 @@ test.each(["mobile"] as const)("trusted-proxy %s pairing", async (profile) => {
     }
     await started.server.close();
     started.envSnapshot.restore();
+    nativeLogin.active = false;
   }
 });
