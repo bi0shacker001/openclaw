@@ -12,6 +12,29 @@ export const PluginCatalogOfficialInstallSchema = closedObject({
   pluginId: NonEmptyString,
 });
 
+/**
+ * Installed-plugin update action. Each variant is a verbatim subset of the
+ * native `plugins.install` params (`mode: "update"`) derived from the tracked
+ * install record; clients send it back unchanged.
+ */
+export const PluginCatalogUpdateActionSchema = Type.Union([
+  closedObject({
+    mode: Type.Literal("update"),
+    enable: Type.Boolean(),
+    source: Type.Literal("npm"),
+    spec: NonEmptyString,
+    expectedPluginId: NonEmptyString,
+  }),
+  closedObject({
+    mode: Type.Literal("update"),
+    enable: Type.Boolean(),
+    source: Type.Literal("clawhub"),
+    packageName: NonEmptyString,
+    version: Type.Optional(NonEmptyString),
+    expectedPluginId: NonEmptyString,
+  }),
+]);
+
 export const PluginCatalogInstallActionSchema = Type.Union([
   PluginCatalogClawHubInstallSchema,
   PluginCatalogOfficialInstallSchema,

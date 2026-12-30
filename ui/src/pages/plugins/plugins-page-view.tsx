@@ -31,6 +31,7 @@ import {
 } from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
+import type { PluginInstallRequest } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { observeResize } from "../../lib/reactive/observers.ts";
 import { PluginCatalogFilterMenu } from "./catalog-filter-menu.tsx";
@@ -261,6 +262,8 @@ export function PluginsPageView(props: { page: PluginsPageModel }) {
     onSetEnabled: (pluginId: string, enabled: boolean, rowKey: string) =>
       void page().consent.mutateInstalledPlugin(pluginId, enabled ? "enable" : "disable", rowKey),
     onUninstall: (pluginId: string, rowKey: string) => void page().uninstall(pluginId, rowKey),
+    onUpdate: (request: PluginInstallRequest, rowKey: string) =>
+      void page().consent.install(request, rowKey),
     onConfigPatch: (path: Array<string | number>, value: unknown) =>
       page().settings.patch(path, value),
     onConfigRemove: (path: Array<string | number>) => page().settings.patch(path, undefined),

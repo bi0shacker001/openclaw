@@ -80,6 +80,67 @@ export type ManagedPluginClawHubIconSource = {
   packageName: string;
 };
 
+/**
+ * Derives a native `plugins.install` update request from the exact tracked
+ * registry install record. Returns undefined unless the source can be
+ * reproduced verbatim (no official-name guessing, no other source kinds, no
+ * cross-registry ClawHub substitution).
+ */
+export function resolveInstalledPluginUpdateAction(params: {
+  pluginId: string;
+  installOwner: string | undefined;
+  installRecord: PluginInstallRecord | undefined;
+  enabled: boolean;
+  env?: NodeJS.ProcessEnv;
+}): PluginCatalogEntry["update"] {
+  const { pluginId, installOwner, installRecord } = params;
+  if (!installRecord || !installOwner || installOwner !== pluginId) {
+    return undefined;
+  }
+  if (installRecord.source === "npm") {
+    const spec = normalizeOptionalString(installRecord.spec);
+    const parsed = spec ? parseRegistryNpmSpec(spec) : null;
+    const resolvedName = normalizeOptionalString(installRecord.resolvedName);
+    if (!parsed || (resolvedName && resolvedName !== parsed.name)) {
+      return undefined;
+    }
+    return {
+      mode: "update",
+      source: "npm",
+      spec: parsed.raw,
+      expectedPluginId: pluginId,
+      enable: params.enabled,
+    };
+  }
+  if (installRecord.source === "clawhub") {
+    const packageName = normalizeOptionalString(installRecord.clawhubPackage);
+    if (!packageName) {
+      return undefined;
+    }
+    const spec = normalizeOptionalString(installRecord.spec ?? installRecord.resolvedSpec);
+    const authored = spec ? parseClawHubPluginSpec(spec) : null;
+    if (spec && (!authored || authored.name !== packageName)) {
+      return undefined;
+    }
+    // The native install request cannot carry a registry base URL.
+    if (
+      resolveClawHubBaseUrl(installRecord.clawhubUrl, params.env) !==
+      resolveClawHubBaseUrl(undefined, params.env)
+    ) {
+      return undefined;
+    }
+    return {
+      mode: "update",
+      source: "clawhub",
+      packageName,
+      ...(authored?.version ? { version: authored.version } : {}),
+      expectedPluginId: pluginId,
+      enable: params.enabled,
+    };
+  }
+  return undefined;
+}
+
 export function resolveInstalledPluginClawHubIconSource(params: {
   installRecord?: PluginInstallRecord;
   clawhubPackage?: string;

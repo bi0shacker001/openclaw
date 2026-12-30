@@ -4,8 +4,10 @@ import type {
   PluginsListResult,
   PluginsSetEnabledParams,
 } from "../../../../packages/gateway-protocol/src/schema/plugins.js";
+import { GATEWAY_SERVER_CAPS } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { createConfigMutationRunner } from "../config/config-mutation-runner.ts";
+import { isGatewayCapabilityAdvertised } from "../gateway-methods.ts";
 
 export type {
   PluginCatalogEntry as PluginCatalogItem,
@@ -22,6 +24,15 @@ export type {
   PluginsListResult as PluginListResult,
 } from "../../../../packages/gateway-protocol/src/schema/plugins.js";
 export type PluginMutationResult = PluginsInstallResult;
+
+export function pluginListParams(
+  snapshot: Parameters<typeof isGatewayCapabilityAdvertised>[0] | null | undefined,
+) {
+  return snapshot &&
+    isGatewayCapabilityAdvertised(snapshot, GATEWAY_SERVER_CAPS.PLUGIN_UPDATE_ACTIONS)
+    ? { updateActions: true }
+    : {};
+}
 
 export function loadPluginCatalog(client: GatewayBrowserClient): Promise<PluginsListResult> {
   return client.request<PluginsListResult>("plugins.list", {});

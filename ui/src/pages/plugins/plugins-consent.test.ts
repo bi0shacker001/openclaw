@@ -1,17 +1,18 @@
 /* @vitest-environment jsdom */
 
 import { createRoot, onCleanup } from "solid-js";
-import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayEventListener } from "../../api/gateway.ts";
 import { i18n } from "../../i18n/index.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
-import type {
-  PluginInstallRequest,
-  PluginListResult,
-  PluginMutationResult,
+import {
+  pluginListParams,
+  type PluginInstallRequest,
+  type PluginListResult,
+  type PluginMutationResult,
 } from "../../lib/plugins/index.ts";
 import {
   createGatewayRequestMock,
@@ -276,6 +277,75 @@ it("blocks repeat install when saved-state reads fail, then reconciles aliases",
     failure: { title: "Installation status unknown" },
     retry: undefined,
     finishedAt: expect.any(Number),
+  });
+});
+
+it("requests update actions only from a Gateway advertising support", () => {
+  expect(pluginListParams(undefined)).toEqual({});
+  expect(pluginListParams({ hello: { features: { capabilities: [] } } })).toEqual({});
+  expect(
+    pluginListParams({ hello: { features: { capabilities: ["plugin-update-actions"] } } }),
+  ).toEqual({ updateActions: true });
+});
+
+describe("native plugin update", () => {
+  const updateRequest = {
+    mode: "update",
+    source: "clawhub",
+    packageName: "community-calendar",
+    expectedPluginId: "calendar-runtime",
+    enable: true,
+  } as const satisfies PluginInstallRequest;
+  const installedWithUpdate = { ...installed, update: updateRequest };
+
+  it("sends the native update for the exact installed plugin row", async () => {
+    const { consent, refresh, request } = createConsentHarness(async (method) => {
+      if (method === "plugins.list") {
+        return createResult(installedWithUpdate);
+      }
+      return { ok: true, plugin: installedWithUpdate, restartRequired: false };
+    });
+    await refresh();
+    await consent.install(updateRequest, rowKey);
+    expect(request.mock.calls.filter(([method]) => method === "plugins.install")).toHaveLength(1);
+    expect(request.mock.calls.find(([method]) => method === "plugins.install")?.[1]).toEqual(
+      updateRequest,
+    );
+  });
+
+  it("does not send an update for an uninstalled plugin or a different destination", async () => {
+    const { consent, refresh, request } = createConsentHarness(async (method) => {
+      if (method === "plugins.list") {
+        return createResult(installedWithUpdate);
+      }
+      throw new Error(`Unexpected request: ${method}`);
+    });
+    await consent.install(updateRequest, rowKey);
+    await refresh();
+    await consent.install(updateRequest, "plugin:other");
+    await consent.install({ ...updateRequest, expectedPluginId: "missing" }, "plugin:missing");
+    await consent.install({ ...updateRequest, packageName: "other" }, rowKey);
+    await consent.install({ ...updateRequest, enable: false }, rowKey);
+    expect(request.mock.calls.some(([method]) => method === "plugins.install")).toBe(false);
+  });
+
+  it("retries a failed unpersisted update only on explicit retry, once", async () => {
+    let attempts = 0;
+    const { consent, progress, refresh, request } = createConsentHarness(async (method) => {
+      if (method === "plugins.list") {
+        return createResult(installedWithUpdate);
+      }
+      if (++attempts === 1) {
+        throw serverFailure({ pluginInstallRejected: true });
+      }
+      return { ok: true, plugin: installedWithUpdate, restartRequired: true };
+    });
+    await refresh();
+    await consent.install(updateRequest, rowKey);
+    expect(request.mock.calls.filter(([method]) => method === "plugins.install")).toHaveLength(1);
+    expect(progress.get(rowKey)?.retry).toEqual({ kind: "install", request: updateRequest });
+    await consent.retryInstall(rowKey);
+    expect(request.mock.calls.filter(([method]) => method === "plugins.install")).toHaveLength(2);
   });
 });
 

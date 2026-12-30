@@ -194,6 +194,22 @@ describe("plugin management Gateway handlers", () => {
     });
   });
 
+  it("requests tracked update actions only for opted-in plugin catalog clients", async () => {
+    inventory([workboard]);
+    await callHandler("plugins.list", {});
+    expect(managementMocks.list).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ updateActions: true }),
+    );
+    await callHandler("plugins.list", { updateActions: true });
+    expect(managementMocks.list).toHaveBeenLastCalledWith(
+      expect.objectContaining({ updateActions: true }),
+    );
+    await callHandler("plugins.list", { projection: "names", updateActions: true });
+    expect(managementMocks.list).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ updateActions: true }),
+    );
+  });
+
   it("reports the loaded version only when the caller opts in", async () => {
     inventory([{ ...workboard, enabled: true, state: "enabled", version: "0.13.0" }]);
     const registry = createEmptyPluginRegistry();

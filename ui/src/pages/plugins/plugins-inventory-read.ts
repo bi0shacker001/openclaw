@@ -1,7 +1,7 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { createPageRequest } from "../../lib/page-request.ts";
-import type { PluginListResult } from "../../lib/plugins/index.ts";
+import { pluginListParams, type PluginListResult } from "../../lib/plugins/index.ts";
 import type { PluginsInventoryRead, PluginsRouteData } from "./route-data.ts";
 
 function isPluginsInventoryReadCurrent(
@@ -22,7 +22,9 @@ function readPluginsInventory(
   signal: AbortSignal,
 ): Promise<PluginListResult> {
   if (!inventory) {
-    return client.request<PluginListResult>("plugins.list", {}, { signal });
+    return client.request<PluginListResult>("plugins.list", pluginListParams(gateway.snapshot), {
+      signal,
+    });
   }
   return inventory.result.then((result) => {
     signal.throwIfAborted();
@@ -38,7 +40,9 @@ function readPluginsInventory(
       }
       return result.value;
     }
-    return client.request<PluginListResult>("plugins.list", {}, { signal });
+    return client.request<PluginListResult>("plugins.list", pluginListParams(gateway.snapshot), {
+      signal,
+    });
   });
 }
 

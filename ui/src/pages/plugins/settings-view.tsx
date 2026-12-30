@@ -20,7 +20,11 @@ import { Switch } from "../../components/solid/switch.tsx";
 import type { JsonSchema } from "../../lib/config-form-utils.ts";
 import { configSecretFields } from "../../lib/config/config-secret-fields.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
-import type { PluginDiscoveryDetailResult, PluginsInspectResult } from "../../lib/plugins/index.ts";
+import type {
+  PluginDiscoveryDetailResult,
+  PluginInstallRequest,
+  PluginsInspectResult,
+} from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { renderPluginReadme } from "./catalog-detail.tsx";
 import {
@@ -86,6 +90,7 @@ type SharedProps = Omit<
   onIconError: (pluginId: string) => void;
   onSetEnabled: (pluginId: string, enabled: boolean, rowKey: string) => void;
   onUninstall: (pluginId: string, rowKey: string) => void;
+  onUpdate?: (request: PluginInstallRequest, rowKey: string) => void;
   onConfigReload: () => void;
   onRefresh: () => void;
 };

@@ -14,7 +14,10 @@ import {
   ControlUiLinkReaderDescriptorSchema,
 } from "./control-ui-link-reader.js";
 import { McpAuthStatusResultSchema } from "./mcp-auth-status.js";
-import { PluginCatalogInstallActionSchema } from "./plugin-catalog-install.js";
+import {
+  PluginCatalogInstallActionSchema,
+  PluginCatalogUpdateActionSchema,
+} from "./plugin-catalog-install.js";
 import { PluginSdkDeprecationNoticeSchema } from "./plugin-compatibility.js";
 import { PluginCredentialDescriptorSchema } from "./plugin-credentials-schemas.js";
 import {
@@ -40,6 +43,7 @@ export {
   PluginCatalogClawHubInstallSchema,
   PluginCatalogOfficialInstallSchema,
   PluginCatalogInstallActionSchema,
+  PluginCatalogUpdateActionSchema,
 } from "./plugin-catalog-install.js";
 
 export { PluginDiscoveryCategorySchema } from "./plugin-discovery-category.js";
@@ -271,6 +275,7 @@ export const PluginCatalogEntrySchema = closedObject({
   ),
   channelIds: Type.Optional(Type.Array(NonEmptyString)),
   install: Type.Optional(PluginCatalogInstallActionSchema),
+  update: Type.Optional(PluginCatalogUpdateActionSchema),
   error: Type.Optional(Type.String()),
   runtime: Type.Optional(PluginRuntimeStatusSchema),
   compatibilityNotices: Type.Optional(Type.Array(PluginSdkDeprecationNoticeSchema)),
@@ -285,6 +290,7 @@ export const PluginsListParamsSchema = closedObject({
   projection: Type.Optional(Type.Literal("names")),
   /** Adds `runtime.version`; send only when the Gateway advertises `plugin-runtime-version`. */
   runtimeVersion: Type.Optional(Type.Boolean()),
+  updateActions: Type.Optional(Type.Boolean()),
 });
 
 export const PluginsListNamesResultSchema = closedObject({
