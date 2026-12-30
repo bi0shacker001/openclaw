@@ -32,7 +32,10 @@ import { createNodeInvokeResponder, type NodeHostClient } from "./client.js";
 import { resolveNodeDesktopHostConfig } from "./desktop-stream-command.js";
 import { requestsClaudeNodeSkillRuntime } from "./invoke-agent-cli-claude-params.js";
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
-import { isNodeHostLauncherChild, supportsNodeHostLauncherRoleConversion } from "./launcher-client.js";
+import {
+  isNodeHostLauncherChild,
+  supportsNodeHostLauncherRoleConversion,
+} from "./launcher-client.js";
 import { listEnabledNodeHostMcpServers } from "./mcp-server-config.js";
 import { startNodeHostMcpManager, type NodeHostMcpManager } from "./mcp.js";
 import { buildNodeEventParams } from "./node-event-params.js";
@@ -306,7 +309,11 @@ export async function prepareNodeHostRuntime(params?: {
       desktopStreamingEnabled: desktopHostConfig.enabled,
       ephemeral: params?.ephemeral === true,
       selfUpdate: isNodeHostLauncherChild() && params?.ephemeral !== true,
-      roleConversion: supportsNodeHostLauncherRoleConversion() && process.platform === "linux" && params?.ephemeral !== true && (process.getuid?.() ?? 0) > 0,
+      roleConversion:
+        supportsNodeHostLauncherRoleConversion() &&
+        process.platform === "linux" &&
+        params?.ephemeral !== true &&
+        (process.getuid?.() ?? 0) > 0,
       managedGatewayControl: params?.managedGatewayControl === true,
       pathEnv,
     });

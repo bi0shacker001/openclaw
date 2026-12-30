@@ -21,7 +21,6 @@ import type { NodeListNode } from "../shared/node-list-types.js";
 import { sshNodeId } from "../shared/ssh-nodes.js";
 import { VERSION } from "../version.js";
 import { resolveSshNodeCommands } from "./node-command-policy.js";
-import { readNodeRoleConversionStatus } from "./server-methods/nodes.role-conversion.js";
 import {
   canRequestNodeUpdate,
   canRequestNodeRoleConversion,
@@ -30,6 +29,7 @@ import {
   readNodeUpdateStatus,
 } from "./node-registry-private.js";
 import type { NodeRegistry, NodeSession } from "./node-registry.js";
+import { readNodeRoleConversionStatus } from "./server-methods/nodes.role-conversion.js";
 
 type KnownNodePendingSource = NodePairingPendingRequest & {
   caps: string[];

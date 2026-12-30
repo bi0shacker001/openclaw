@@ -1,27 +1,47 @@
-export type NodeRoleSelection = { agentId:string; profileId:string };
-export type NodeRoleRequest = NodeRoleSelection & {nodeId:string;mode:"managed"|"ordinary"};
-function record(v:unknown):Record<string,unknown>{
-  return v&&typeof v==="object"&&!Array.isArray(v)?v as Record<string,unknown>:{};
+export type NodeRoleSelection = { agentId: string; profileId: string };
+export type NodeRoleRequest = NodeRoleSelection & { nodeId: string; mode: "managed" | "ordinary" };
+function record(v: unknown): Record<string, unknown> {
+  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 }
 /** Only configured device profiles bound to the exact selected device are offered. */
-export function nodeRoleSelections(config:Record<string,unknown>|null,nodeId:string,managedAgentId?:string):NodeRoleSelection[]{
-  const workers=record(config?.cloudWorkers);
-  const profiles=record(workers.profiles);
-  const bindings=record(workers.requiredAgentDevices);
-  const entries=Object.entries(bindings);
-  const existing=entries.find(([,v])=>record(v).deviceId===nodeId);
-  const eligible=(profileId:string)=>{
-    const profile=record(profiles[profileId]);const settings=record(profile.settings);
-    return profile.provider==="device"&&settings.device===nodeId&&(settings.inference===undefined||settings.inference==="gateway")&&
-      !entries.some(([,v])=>record(v).profileId===profileId&&record(v).deviceId!==nodeId);
+export function nodeRoleSelections(
+  config: Record<string, unknown> | null,
+  nodeId: string,
+  managedAgentId?: string,
+): NodeRoleSelection[] {
+  const workers = record(config?.cloudWorkers);
+  const profiles = record(workers.profiles);
+  const bindings = record(workers.requiredAgentDevices);
+  const entries = Object.entries(bindings);
+  const existing = entries.find(([, v]) => record(v).deviceId === nodeId);
+  const eligible = (profileId: string) => {
+    const profile = record(profiles[profileId]);
+    const settings = record(profile.settings);
+    return (
+      profile.provider === "device" &&
+      settings.device === nodeId &&
+      (settings.inference === undefined || settings.inference === "gateway") &&
+      !entries.some(([, v]) => record(v).profileId === profileId && record(v).deviceId !== nodeId)
+    );
   };
-  if(existing){
-    const [agentId,value]=existing;const binding=record(value);
-    return typeof binding.profileId==="string"&&eligible(binding.profileId)&&(!managedAgentId||managedAgentId===agentId)?[{agentId,profileId:binding.profileId}]:[];
+  if (existing) {
+    const [agentId, value] = existing;
+    const binding = record(value);
+    return typeof binding.profileId === "string" &&
+      eligible(binding.profileId) &&
+      (!managedAgentId || managedAgentId === agentId)
+      ? [{ agentId, profileId: binding.profileId }]
+      : [];
   }
-  const agents=record(config?.agents).list;
-  const ids=Array.isArray(agents)?agents.map(v=>record(v).id).filter((v):v is string=>typeof v==="string"):[];
-  if(!ids.length)ids.push("main");
-  return ids.filter(id=>!Object.hasOwn(bindings,id)&&(!managedAgentId||managedAgentId===id))
-    .flatMap(agentId=>Object.keys(profiles).filter(eligible).map(profileId=>({agentId,profileId})));
+  const agents = record(config?.agents).list;
+  const ids = Array.isArray(agents)
+    ? agents.map((v) => record(v).id).filter((v): v is string => typeof v === "string")
+    : [];
+  return ids
+    .filter((id) => !Object.hasOwn(bindings, id) && (!managedAgentId || managedAgentId === id))
+    .flatMap((agentId) =>
+      Object.keys(profiles)
+        .filter(eligible)
+        .map((profileId) => ({ agentId, profileId })),
+    );
 }

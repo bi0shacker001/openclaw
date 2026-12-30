@@ -674,21 +674,33 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   }
 
   function requestNodeRoleConversion(request: import("./node-role-conversion.ts").NodeRoleRequest) {
-    const state=dataState;
-    const client=state.client;
-    const node=state.nodes.find(entry=>entry.nodeId===request.nodeId);
-    if(!canAdmin||!canManagePairing||!gatewayBinding.connected||!client||!node?.connected||
-      !node.roleConversionSupported||node.roleConversionStatus?.phase==="restarting"||updatingNodeState===state)return;
-    updatingNodeState=state;
-    void inventoryActions.run(()=>runPageTask(async current=>{
-      try {
-        current.devicesError=null;
-        await client.request("node.role.convert",request);
-        if(dataState===current&&current.client===client) await loadNodes(current,{quiet:true});
-      } finally {
-        if(updatingNodeState===current)updatingNodeState=undefined;
-      }
-    })).presented;
+    const state = dataState;
+    const client = state.client;
+    const node = state.nodes.find((entry) => entry.nodeId === request.nodeId);
+    if (
+      !canAdmin ||
+      !canManagePairing ||
+      !gatewayBinding.connected ||
+      !client ||
+      !node?.connected ||
+      !node.roleConversionSupported ||
+      node.roleConversionStatus?.phase === "restarting" ||
+      updatingNodeState === state
+    )
+      return;
+    updatingNodeState = state;
+    void inventoryActions.run(() =>
+      runPageTask(async (current) => {
+        try {
+          current.devicesError = null;
+          await client.request("node.role.convert", request);
+          if (dataState === current && current.client === client)
+            await loadNodes(current, { quiet: true });
+        } finally {
+          if (updatingNodeState === current) updatingNodeState = undefined;
+        }
+      }),
+    ).presented;
   }
 
   /** Never retries; returns the verified child payload or undefined (stale/refused/failed). */

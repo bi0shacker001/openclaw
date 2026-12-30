@@ -1,6 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import path from "node:path";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readLocalNodeRole } from "../../node-host-role.mjs";
 import type { CloudflareAccessCredentials } from "../../packages/gateway-client/src/cloudflare-access.js";
 import { startGatewayClientWhenEventLoopReady } from "../../packages/gateway-client/src/readiness.js";
 import {
@@ -8,9 +10,11 @@ import {
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import { ConnectErrorDetailCodes } from "../../packages/gateway-protocol/src/connect-error-details.js";
+import { resolveDefaultAgentId, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { requestExitAfterOneShotOutput } from "../cli/one-shot-exit.js";
 import { captureRuntimeConfigAsyncReader, type OpenClawConfig } from "../config/config.js";
 import { copyConfigResolutionFactsExcept } from "../config/resolution-facts.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import { GatewayClientRequestError } from "../gateway/client.js";
 import { resolveGatewayCredentialsWithSecretInputs } from "../gateway/credentials-secret-inputs.js";
 import { resolveExplicitGatewayAuth } from "../gateway/credentials.js";
@@ -81,17 +85,16 @@ import {
   callManagedGatewayLocalRpc,
   listManagedGatewaySessions,
 } from "./managed-gateway-sessions.js";
+import {
+  prepareManagedNodeConversion,
+  parseManagedNodeConversionRequest,
+} from "./managed-node-conversion.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import {
   dialableNodeHostOpenClawIdTarget,
   sameNodeHostOpenClawIdScope,
 } from "./openclaw-id-target.js";
 import { readPersonaWorker } from "./persona-worker.js";
-import { readLocalNodeRole } from "../../node-host-role.mjs";
-import { resolveStateDir } from "../config/state-dir.js";
-import path from "node:path";
-import { prepareManagedNodeConversion, parseManagedNodeConversionRequest } from "./managed-node-conversion.js";
-import { resolveDefaultAgentId, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
 
@@ -362,15 +365,23 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       env: process.env,
       enableAgentRuns: true,
       receivesLocalMcpPolicy: true,
-      forceWorkerRuns: opts.forceWorkerRuns || readPersonaWorker()?.workerType === "managed",
+      forceWorkerRuns:
+        opts.forceWorkerRuns ||
+        (process.env.OPENCLAW_NODE_CONVERTED_ROLE === "managed" &&
+          readPersonaWorker()?.workerType === "managed"),
       ephemeral: opts.ephemeral,
       installedAppsSharingEnabled: config.installedAppsSharing,
       desktopSharingEnabled: opts.desktopSharingEnabled,
       commands: config.commands,
       managedGatewayControl: managedGateway !== undefined,
     }));
-  if (readPersonaWorker()?.workerType === "managed" && !preparedRuntime.workerHostingEnabled) {
-    throw new Error("Managed node workspace could not be admitted; role conversion cannot complete.");
+  if (
+    process.env.OPENCLAW_NODE_CONVERTED_ROLE === "managed" &&
+    !preparedRuntime.workerHostingEnabled
+  ) {
+    throw new Error(
+      "Managed node workspace could not be admitted; role conversion cannot complete.",
+    );
   }
   let isolatedDesktopWarningShown = false;
   const warnAboutIsolatedDesktop = (manifest: typeof preparedRuntime.manifest) => {
@@ -860,24 +871,48 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   let roleConversionInProgress = false;
   async function requestRoleConversion(frame: NodeInvokeRequestPayload): Promise<void> {
     const responder = createNodeInvokeResponder(client, frame);
-    if (stopping || roleConversionInProgress || !supportsNodeHostLauncherRoleConversion() ||
-        !preparedRuntime.manifest.commands.includes(NODE_ROLE_CONVERT_COMMAND)) {
-      await responder.error("UNAVAILABLE", "This device does not have a conversion-capable active node service.");
+    if (
+      stopping ||
+      roleConversionInProgress ||
+      !supportsNodeHostLauncherRoleConversion() ||
+      !preparedRuntime.manifest.commands.includes(NODE_ROLE_CONVERT_COMMAND)
+    ) {
+      await responder.error(
+        "UNAVAILABLE",
+        "This device does not have a conversion-capable active node service.",
+      );
       return;
     }
     roleConversionInProgress = true;
     try {
-      const request = parseManagedNodeConversionRequest(safeParseJsonRecord(frame.paramsJSON ?? ""));
+      const request = parseManagedNodeConversionRequest(
+        safeParseJsonRecord(frame.paramsJSON ?? ""),
+      );
       const role = prepareManagedNodeConversion(request, {
         env: process.env,
         localWorkspacePath: resolveAgentWorkspaceDir(cfg, resolveDefaultAgentId(cfg)),
-        previousLocalRole: readLocalNodeRole(path.join(resolveStateDir(process.env),"node-runtime")),
+        previousLocalRole: readLocalNodeRole(
+          path.join(resolveStateDir(process.env), "node-runtime"),
+        ),
       });
-      await requestNodeHostLauncherRoleConversion({requestId: request.requestId, role});
+      if (role.mode === "managed") {
+        const { commissionManagedGatewayProfile } =
+          await import("./managed-gateway-profile-commission.js");
+        role.gatewayProfile = await commissionManagedGatewayProfile({
+          agentId: role.agentId!,
+          workspacePath: role.workspacePath,
+          preferredProfile: role.gatewayProfile,
+          env: process.env,
+        });
+      }
+      await requestNodeHostLauncherRoleConversion({ requestId: request.requestId, role });
       // Acknowledgment means accepted, never converted. The supervisor commits only after
       // the new child's authenticated hello and sends node.role.status on that connection.
-      try { await responder.json({ requestId: request.requestId, phase: "restarting" }); }
-      finally { void finish(0); }
+      try {
+        await responder.json({ requestId: request.requestId, phase: "restarting" });
+      } finally {
+        void finish(0);
+      }
     } catch (error) {
       roleConversionInProgress = false;
       await responder.error("UNAVAILABLE", formatErrorMessage(error));
@@ -933,9 +968,11 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
 
   if (supportsNodeHostLauncherRoleConversion()) {
     onNodeHostLauncherRoleOutcome((outcome) => {
-      void client.request("node.event", buildNodeEventParams("node.role.status", outcome)).catch((error: unknown) => {
-        writeStderrLine(`node host role outcome failed: ${formatErrorMessage(error)}`);
-      });
+      void client
+        .request("node.event", buildNodeEventParams("node.role.status", outcome))
+        .catch((error: unknown) => {
+          writeStderrLine(`node host role outcome failed: ${formatErrorMessage(error)}`);
+        });
     });
   }
   if (canAutoUpdate()) {
