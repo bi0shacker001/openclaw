@@ -112,14 +112,11 @@ export const devicePairSetupHandlers: GatewayRequestHandlers = {
           const { browserLogin } = await import("../browser-login.js");
           const login = browserLogin();
           if (!login) throw new Error("Mobile pairing requires a configured browser login origin.");
-          const origin = config.gateway?.publicOrigin;
-          if (
-            origin &&
-            new URL(origin).origin !== new URL(login.mobileUrl.replace(/^wss:/u, "https:")).origin
-          ) {
-            throw new Error("The mobile pairing and gateway public origins must agree.");
-          }
-          requestPublicUrl = login.mobileUrl;
+          // The native companion redeems a signed bootstrap code, not the
+          // browser login cookie. An operator-configured public origin can be
+          // a separate secure mobile/Tailnet endpoint; the normal resolver
+          // still validates the URL and requested bootstrap profile.
+          requestPublicUrl = config.gateway?.publicOrigin ?? login.mobileUrl;
         }
         const resolved = await resolvePairingSetupFromConfig(config, {
           env: process.env,

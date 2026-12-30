@@ -145,6 +145,32 @@ describe("device.pair.setupCode", () => {
     );
   });
 
+  it("uses the explicitly configured mobile origin even when native browser login uses another hostname", async () => {
+    mocks.resolvePairingSetupFromConfig.mockResolvedValue(okResolution);
+    mocks.encodePairingSetupCode.mockReturnValue("SETUP-CODE-XYZ");
+    const mobileOrigin = "https://phone.fixture.ts.net";
+    const respond = await runSetupCode(
+      { bootstrapProfile: "limited", includeQr: false },
+      {
+        gateway: {
+          publicOrigin: mobileOrigin,
+          auth: {
+            mode: "trusted-proxy",
+            trustedProxy: { userHeader: "x-openclaw-native-session" },
+          },
+        },
+      },
+    );
+    expect(respond.mock.calls[0]?.[0]).toBe(true);
+    expect(mocks.resolvePairingSetupFromConfig).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        publicUrl: mobileOrigin,
+        bootstrapProfile: PAIRING_SETUP_BOOTSTRAP_PROFILE,
+      }),
+    );
+  });
+
   it("returns the setup code, QR data URL, and only an auth label", async () => {
     mocks.resolvePairingSetupFromConfig.mockResolvedValue(okResolution);
     mocks.encodePairingSetupCode.mockReturnValue("SETUP-CODE-XYZ");
