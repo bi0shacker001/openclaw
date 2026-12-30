@@ -37,6 +37,8 @@ export function ManagedGatewayPanel(props: {
   agentId: string;
   lifecycle: boolean;
   admin: boolean;
+  /** Present only when the exact persona advertises a terminal; resolves false when it did not open. */
+  openTerminal?: () => Promise<boolean>;
   invoke: (request: ManagedGatewayInvokeRequest) => Promise<unknown | undefined>;
 }) {
   const [state, setState] = createSignal<ManagedLifecycleState>();
@@ -65,6 +67,28 @@ export function ManagedGatewayPanel(props: {
       return mine === generation ? payload : undefined;
     } catch {
       return undefined;
+    } finally {
+      if (mine === generation) {
+        setBusy(false);
+      }
+    }
+  }
+
+  async function terminal(open: () => Promise<boolean>) {
+    if (busy()) {
+      return;
+    }
+    const mine = ++generation;
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      if (!(await open()) && mine === generation) {
+        setNotice("failed");
+      }
+    } catch {
+      if (mine === generation) {
+        setNotice("failed");
+      }
     } finally {
       if (mine === generation) {
         setBusy(false);
@@ -221,6 +245,13 @@ export function ManagedGatewayPanel(props: {
             >
               {t("devices.managedGateway.stop")}
             </button>
+          </Show>
+          <Show when={props.openTerminal}>
+            {(open) => (
+              <button class="btn btn--sm" disabled={busy()} onClick={() => void terminal(open())}>
+                {t("terminal.open")}
+              </button>
+            )}
           </Show>
           <Show when={props.admin && started()}>
             <button class="btn btn--sm" disabled={busy()} onClick={() => void refresh()}>

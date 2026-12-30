@@ -17,6 +17,7 @@ const TerminalDimension = Type.Integer({ minimum: 1, maximum: 2000 });
 
 export const TerminalOpenParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
+  nodeId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
   catalog: Type.Optional(SessionCatalogLocatorSchema),
   cols: TerminalDimension,

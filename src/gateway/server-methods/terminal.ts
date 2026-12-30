@@ -18,12 +18,17 @@ import {
 import { allowsProcessHomeSessionScan } from "../../config/paths.js";
 import { resolveSessionWorkStartError } from "../../config/sessions/lifecycle.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
-import { NODE_TERMINAL_UPLOAD_COMMAND } from "../../infra/node-commands.js";
+import {
+  NODE_MANAGED_GATEWAY_TERMINAL_COMMAND,
+  NODE_TERMINAL_UPLOAD_COMMAND,
+} from "../../infra/node-commands.js";
 import { mergeProcessEnv } from "../../infra/process-env.js";
 import type { TerminalUploadFile } from "../../infra/terminal-file-upload.js";
 import type { SessionCatalogTerminalPlan } from "../../plugins/session-catalog.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { applyPluginNodeInvokePolicy } from "../node-invoke-plugin-policy.js";
+import { getNodeWorkerSupervisorTransport } from "../node-registry-private.js";
+import { hasGatewayAdminScope } from "../operator-scopes.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import { resolveStoredSessionKeyForAgentStore } from "../session-store-key.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
@@ -36,6 +41,7 @@ import {
   waitForTerminalOpenDeadline,
 } from "../terminal/open-deadline.js";
 import type { AgentTerminalOwner } from "../terminal/session-manager.types.js";
+import { captureManagedGatewayControlAuthority } from "./managed-gateway-control-admission.js";
 import { resolveSessionCatalogProvider } from "./session-catalog.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import {
@@ -139,6 +145,7 @@ type TerminalSessionOpenRequest = {
   requiredCwd?: string;
   requireCliAgents?: boolean;
   catalogNodeId?: string;
+  managedPersona?: { nodeId: string; agentId: string };
   resolveCatalogPlan?: (agentId: string) => Promise<SessionCatalogTerminalPlan>;
   catalogFailureMessage?: string;
   failureHint?: string;
@@ -239,6 +246,7 @@ async function openTerminalSessionWithSource(
       }
     | undefined;
   let stageUpload: ((file: TerminalUploadFile) => Promise<TerminalUploadResult>) | undefined;
+  let managedAuthority: (() => boolean) | undefined;
   if (request.resolveCatalogPlan) {
     const resolveCatalogPlan = request.resolveCatalogPlan;
     try {
@@ -290,6 +298,38 @@ async function openTerminalSessionWithSource(
       if (!access.ok) {
         unavailable(access.message);
         return;
+      }
+      const managedPersona = request.managedPersona;
+      if (managedPersona) {
+        const mutationAuthority = readGatewayRequestMutationAuthority(opts);
+        try {
+          managedAuthority = await waitForTerminalOpenDeadline(
+            () =>
+              captureManagedGatewayControlAuthority({
+                nodeId: managedPersona.nodeId,
+                connId: access.node.connId,
+                request: { agentId: managedPersona.agentId },
+                getBindings: () => context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices,
+                transport: getNodeWorkerSupervisorTransport(context.nodeRegistry),
+                hasCurrentAuthority: () => {
+                  try {
+                    mutationAuthority.assertCurrent();
+                  } catch {
+                    return false;
+                  }
+                  return hasGatewayAdminScope(opts.client);
+                },
+              }),
+            deadline,
+          );
+        } catch (error) {
+          unavailable(
+            error instanceof TerminalOpenDeadlineError
+              ? "terminal open timed out"
+              : "terminal requires the exact current managed persona binding",
+          );
+          return;
+        }
       }
       let nodeParams: Record<string, unknown>;
       try {
@@ -409,6 +449,10 @@ async function openTerminalSessionWithSource(
       invalid(respond, "terminal node connection changed; refresh the host and retry");
       return;
     }
+    if (managedAuthority && !managedAuthority()) {
+      unavailable("terminal requires the exact current managed persona binding");
+      return;
+    }
     createBackend = async () =>
       await createNodeRelayBackend({
         registry: context.nodeRegistry,
@@ -423,6 +467,7 @@ async function openTerminalSessionWithSource(
               context.getRuntimeConfig().gateway?.cliAgents?.enabled !== false) &&
             context.resolveTerminalLaunchPolicy(refreshedLaunch.plan.agentId).ok &&
             authorizeTerminalNodeCommand(context, relay.plan.nodeId, relay.plan.command).ok &&
+            (managedAuthority?.() ?? true) &&
             !deadline.controller.signal.aborted &&
             performance.now() < deadline.expiresAtMs
           );
@@ -552,7 +597,22 @@ export const terminalHandlers: GatewayRequestHandlers = {
       return;
     }
     let resolveCatalogPlan: ((agentId: string) => Promise<SessionCatalogTerminalPlan>) | undefined;
-    if (params.catalog) {
+    let managedPersona: { nodeId: string; agentId: string } | undefined;
+    if (params.nodeId) {
+      if (!params.agentId || params.catalog || params.sessionKey) {
+        invalid(respond, "managed terminal requires exactly nodeId and agentId");
+        return;
+      }
+      managedPersona = { nodeId: params.nodeId, agentId: params.agentId };
+      const target = managedPersona;
+      resolveCatalogPlan = async () => ({
+        kind: "node",
+        nodeId: target.nodeId,
+        command: NODE_MANAGED_GATEWAY_TERMINAL_COMMAND,
+        paramsJSON: JSON.stringify({ agentId: target.agentId }),
+        title: target.agentId,
+      });
+    } else if (params.catalog) {
       const provider = resolveSessionCatalogProvider(params.catalog.catalogId);
       if (!provider) {
         invalid(respond, `unknown session catalog: ${params.catalog.catalogId}`);
@@ -581,6 +641,7 @@ export const terminalHandlers: GatewayRequestHandlers = {
       ...(params.catalog?.hostId.startsWith("node:")
         ? { catalogNodeId: params.catalog.hostId.slice("node:".length) }
         : {}),
+      ...(managedPersona ? { catalogNodeId: managedPersona.nodeId, managedPersona } : {}),
       ...(resolveCatalogPlan ? { resolveCatalogPlan } : {}),
       catalogFailureMessage: "catalog terminal open failed",
     });

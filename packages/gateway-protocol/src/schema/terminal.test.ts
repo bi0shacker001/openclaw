@@ -20,6 +20,17 @@ describe("terminal protocol", () => {
     rejectsParams(validateTerminalOpenParams, { ...size, cwd: "/tmp" });
   });
 
+  it("accepts a managed node target and rejects client command fields", () => {
+    const size = { cols: 80, rows: 24 };
+    acceptsParams(validateTerminalOpenParams, { ...size, nodeId: "node-1", agentId: "persona" });
+    rejectsParams(validateTerminalOpenParams, {
+      ...size,
+      nodeId: "node-1",
+      agentId: "persona",
+      command: "sh",
+    });
+  });
+
   it("bounds terminal uploads inside one gateway frame", () => {
     const upload = { sessionId: "terminal-1", name: "scan.pdf", contentBase64: "AA==" };
     acceptsParams(validateTerminalUploadParams, upload);

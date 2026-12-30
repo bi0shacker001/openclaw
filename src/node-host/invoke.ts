@@ -43,6 +43,7 @@ import {
   NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
   NODE_DEVICE_APPS_COMMAND,
   NODE_FS_LIST_DIR_COMMAND,
+  NODE_MANAGED_GATEWAY_TERMINAL_COMMAND,
   NODE_MCP_TOOLS_CALL_COMMAND,
   NODE_TERMINAL_UPLOAD_COMMAND,
   NODE_WORKER_DESKTOP_COMPUTER_COMMAND,
@@ -66,6 +67,7 @@ import { runCommand } from "./invoke-run-command.js";
 import { buildSystemRunApprovalPlan } from "./invoke-system-run-plan.js";
 import { handleSystemRunInvoke, resolveEffectiveSystemRunExecPolicy } from "./invoke-system-run.js";
 import type { NodeInvokeRequestPayload, SystemRunParams } from "./invoke-types.js";
+import { runManagedPersonaTerminal } from "./managed-terminal.js";
 import { NodeHostMcpError, type NodeHostMcpManager } from "./mcp.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import type { NodeWorkerBundleInstallerControl } from "./node-worker-bundle-installer.js";
@@ -90,6 +92,7 @@ type NodeHostPrivateInvokeRuntime = NodeHostInvokeRuntime & {
   localMcp?: NodeWorkerMcpSession;
   workerWorkspace?: NodeWorkerWorkspaceRuntime;
   workerComputer?: NodeWorkerComputer;
+  managedTerminal?: true;
 };
 
 type McpToolsCallParams = ReturnType<typeof decodeMcpToolsCallParams>;
@@ -500,6 +503,20 @@ export async function handleInvoke(
           "MCP_TOOL_ERROR",
           truncateUtf16Safe(String(error), MCP_ERROR_MESSAGE_MAX_CHARS),
         );
+      }
+      return;
+    }
+
+    if (command === NODE_MANAGED_GATEWAY_TERMINAL_COMMAND && runtime.managedTerminal) {
+      try {
+        const payloadJSON = await runManagedPersonaTerminal(
+          frame.paramsJSON,
+          runtime.pluginCommandIo,
+        );
+        await runtime.flushPluginCommandIo?.();
+        await response.send({ ok: true, payloadJSON });
+      } catch (err) {
+        await response.invalid(err);
       }
       return;
     }

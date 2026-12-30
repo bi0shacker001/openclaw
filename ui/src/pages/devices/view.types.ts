@@ -58,6 +58,8 @@ export type DevicesProps = Omit<
   onNodeUpdate: (nodeId: string) => void;
   /** Resolves the verified child payload, or undefined for any refused/stale/failed call. */
   onManagedGatewayInvoke?: (request: ManagedGatewayInvokeRequest) => Promise<unknown | undefined>;
+  /** Opens the exact managed persona terminal in the existing terminal route; false when refused or stale. */
+  onManagedTerminalOpen?: (target: { nodeId: string; agentId: string }) => Promise<boolean>;
   onInventoryCleanup: (entries: InventoryRemovalRequest[]) => void;
   onLoadConfig: () => void;
   onLoadExecApprovals: () => void;
