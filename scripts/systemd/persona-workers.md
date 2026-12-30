@@ -148,3 +148,14 @@ and returns compact discovery metadata from the currently commanded child
 profile. It uses the child's native local Gateway authentication, does not
 copy session history, and refuses a child that is stopped or has lost its
 current parent binding.
+
+A managed persona may also have a separate shared directory provisioned with
+the ordinary service account/group or ACL and labelled for the existing
+service policy. Set `OPENCLAW_MANAGED_GATEWAY_SHARED_ROOT=<absolute directory>`
+in the managed worker's existing service-owned environment to advertise that
+root. It must be an existing directory accessible to that user, not the
+private workspace, home/profile state, or an ancestor/descendant of them.
+Each managed node must see the same underlying storage when sharing is
+intended. This does not provision storage across machines or change the
+agent's existing file-tool/sandbox policy; the original private workspace is
+unchanged.

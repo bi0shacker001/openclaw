@@ -21,6 +21,7 @@ import { formatHelpExamples } from "../help-format.js";
 import { parseOptionalPositiveInteger } from "../parse-positive-integer.js";
 import { parseTimeoutMsWithFallback } from "../parse-timeout.js";
 import { setCommandJsonMode } from "../program/json-mode.js";
+import { resolveGatewayCallParams } from "./call-params-input.js";
 import type { GatewayDiscoverOpts } from "./discover.js";
 import { gatewayAction } from "./gateway-action.js";
 import { isGatewayMachineOutput } from "./output-mode.js";
@@ -73,14 +74,6 @@ async function callGatewayReadOnlyCliUnlessAborted(
     }
   }
   return signal?.aborted ? undefined : { result };
-}
-
-function parseGatewayCallParams(value = "{}"): unknown {
-  try {
-    return JSON.parse(value) as unknown;
-  } catch {
-    throw new Error("--params must be valid JSON.");
-  }
 }
 
 function parseDaysOption(raw: unknown): number {
@@ -269,6 +262,11 @@ export function registerGatewayCli(program: Command) {
       )
       .option("--params <json>", "JSON object string for params", "{}")
       .option(
+        "--params-stdin",
+        "Read the JSON params from stdin (keeps values out of argv; excludes --params)",
+        false,
+      )
+      .option(
         "--admin",
         "Request admin access (operator.admin), subject to Gateway approval",
         false,
@@ -281,7 +279,10 @@ export function registerGatewayCli(program: Command) {
               ? { ...opts, timeout: String(SETUP_INFERENCE_DETECT_RPC_TIMEOUT_MS) }
               : opts;
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(callOpts, command);
-          const params = parseGatewayCallParams(String(opts.params ?? "{}"));
+          const params = await resolveGatewayCallParams(
+            opts,
+            command.getOptionValueSource("params") === "cli",
+          );
           const abortable = isReadOnlyGatewayCliCall(method, params);
           const reply = abortable
             ? await callGatewayReadOnlyCliUnlessAborted(method, rpcOpts, params)
