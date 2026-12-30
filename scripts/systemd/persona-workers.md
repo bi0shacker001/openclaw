@@ -75,8 +75,9 @@ in the matching Gateway persona binding. A legacy persona worker or ordinary
 node cannot satisfy that binding, and a missing or disconnected managed node
 does not move the persona to the Gateway.
 
-Use the existing administrative node update action to request the Gateway's
-exact release. Managed nodes do not independently discover channel updates;
+The parent Gateway requests its exact packaged release when it attempts to use
+a managed persona. Administrators can also use the existing node update action.
+Managed nodes do not independently discover channel updates;
 they accept only the explicit matching release and still honor the host's
 update policy, verified package preparation, idle handoff and launcher
 rollback. An accepted update can finish during a disconnected Gateway; the

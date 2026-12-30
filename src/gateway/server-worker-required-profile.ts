@@ -33,6 +33,13 @@ export function createRequiredWorkerSessionPreparation(options: {
   dispatch: Pick<ReturnType<typeof coordinateWorkerPlacementDispatch>, "ensurePlacement">;
   /** Refuses a target that can't host OpenClaw sessions (native Windows) before provisioning. */
   targetError?: (profileId: string) => string | undefined;
+  /** Aligns the exact enrolled managed node with the Gateway version before it is used. */
+  alignManagedNode?: (request: {
+    nodeId: string;
+    persona: { agentId: string; workspacePath: string };
+    signal: AbortSignal;
+    assertCurrent: () => void;
+  }) => Promise<void>;
 }): NonNullable<SessionPlacementAdmissionProvider["withRequiredSession"]> {
   return async (identity, task, authorize, signal, preparation) => {
     const initialConfig = { cloudWorkers: structuredClone(options.getConfig().cloudWorkers) };
@@ -234,7 +241,17 @@ export function createRequiredWorkerSessionPreparation(options: {
                 },
                 owner,
                 assertPolicyCurrent,
-                ensurePlacement,
+                async () => {
+                  if (options.alignManagedNode && binding.workspacePath) {
+                    await options.alignManagedNode({
+                      nodeId: binding.deviceId,
+                      persona: { agentId: owner.agentId, workspacePath: binding.workspacePath },
+                      signal: signal ? AbortSignal.any([signal, source.signal]) : source.signal,
+                      assertCurrent: assertPolicyCurrent,
+                    });
+                  }
+                  return await ensurePlacement();
+                },
               )
             : await ensurePlacement();
         try {

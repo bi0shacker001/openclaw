@@ -1,0 +1,257 @@
+import { isDeepStrictEqual } from "node:util";
+import type { NodeUpdateStatus } from "../../packages/gateway-protocol/src/schema/nodes.js";
+import { RequiredWorkerProfileError } from "../config/required-worker-profile-error.js";
+import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import type { NodeInvokeResult } from "./node-invoke.types.js";
+import type { NodeWorkerSupervisorNodeProof } from "./node-runner-inventory-runtime.js";
+
+export const MANAGED_NODE_UPDATE_TIMEOUT_MS = 10 * 60_000;
+
+export type ManagedNodeVersionRequest = {
+  nodeId: string;
+  persona: { agentId: string; workspacePath: string };
+  targetVersion: string;
+  signal?: AbortSignal;
+  /** The caller's current dispatch authority; asserted before the update request and after reconnect. */
+  assertCurrent: () => void;
+  timeoutMs?: number;
+};
+
+type ManagedNodeVersionDeps = {
+  getProof: (nodeId: string) => Promise<NodeWorkerSupervisorNodeProof | undefined>;
+  readVersion: (nodeId: string, connId: string) => string | undefined;
+  canRequestUpdate: (nodeId: string) => boolean;
+  requestUpdate: (request: {
+    nodeId: string;
+    connId: string;
+    pairingGeneration: string;
+    targetVersion: string;
+    isDispatchAuthorized: () => boolean;
+  }) => Promise<NodeInvokeResult>;
+  readStatus: (nodeId: string) => NodeUpdateStatus | undefined;
+  subscribe: (nodeId: string, notify: () => void) => () => void;
+};
+
+function isExactManagedNode(
+  proof: NodeWorkerSupervisorNodeProof,
+  request: Pick<ManagedNodeVersionRequest, "nodeId" | "persona">,
+): boolean {
+  const persona = proof.workerHost.persona;
+  return (
+    proof.nodeId === request.nodeId &&
+    persona?.workerType === "managed" &&
+    persona.agentId === request.persona.agentId &&
+    persona.workspacePath === request.persona.workspacePath
+  );
+}
+
+function isSameAuthority(
+  before: NodeWorkerSupervisorNodeProof,
+  after: NodeWorkerSupervisorNodeProof,
+): boolean {
+  return (
+    before.nodeId === after.nodeId &&
+    before.pairingIdentity === after.pairingIdentity &&
+    before.pairingGeneration === after.pairingGeneration &&
+    isDeepStrictEqual(before.workerHost.persona, after.workerHost.persona)
+  );
+}
+
+function parseRequestId(payloadJSON: string | null | undefined): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(payloadJSON ?? "");
+    const requestId =
+      typeof parsed === "object" && parsed !== null
+        ? (parsed as { requestId?: unknown }).requestId
+        : undefined;
+    return typeof requestId === "string" && requestId ? requestId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Aligns one exact enrolled managed node with the Gateway version through its native
+ * `node.update`. Concurrent callers for the same pairing and target share one request, which
+ * outlives the caller that started it; every caller still revalidates its own authority.
+ */
+export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
+  const attempts = new Map<
+    string,
+    { proof: NodeWorkerSupervisorNodeProof; promise: Promise<void> }
+  >();
+
+  const waitForUpdate = async (
+    proof: NodeWorkerSupervisorNodeProof,
+    request: ManagedNodeVersionRequest,
+    requestId: string,
+  ): Promise<void> => {
+    const timeoutMs = request.timeoutMs ?? MANAGED_NODE_UPDATE_TIMEOUT_MS;
+    const deadline = AbortSignal.timeout(timeoutMs);
+    let wake!: () => void;
+    let changed = new Promise<void>((resolve) => (wake = resolve));
+    const unsubscribe = deps.subscribe(request.nodeId, () => wake());
+    const describeTimeout = async () => {
+      const status = deps.readStatus(request.nodeId);
+      const live = await deps.getProof(request.nodeId).catch(() => undefined);
+      const detail = !live
+        ? "the node is offline"
+        : status?.requestId === requestId
+          ? `last update phase "${status.phase}"${status.reason ? `: ${status.reason}` : ""}`
+          : "no update status was reported";
+      return new RequiredWorkerProfileError(
+        `Managed node ${request.nodeId} did not finish updating to ${request.targetVersion} within ${Math.round(timeoutMs / 1000)}s (${detail}); no fallback.`,
+      );
+    };
+    try {
+      for (;;) {
+        const status = deps.readStatus(request.nodeId);
+        const mine = status?.requestId === requestId ? status : undefined;
+        if (mine?.phase === "failed") {
+          throw new RequiredWorkerProfileError(
+            `Managed node update to ${request.targetVersion} failed: ${mine.reason ?? "the node reported no reason"}`,
+          );
+        }
+        const live = await deps.getProof(request.nodeId);
+        if (live && live.connId !== proof.connId) {
+          if (!isExactManagedNode(live, request) || !isSameAuthority(proof, live)) {
+            throw new RequiredWorkerProfileError(
+              "Managed node pairing or persona changed during its update; no fallback.",
+            );
+          }
+          const version = deps.readVersion(live.nodeId, live.connId);
+          if (mine?.phase === "done") {
+            if (mine.targetVersion !== request.targetVersion) {
+              throw new RequiredWorkerProfileError(
+                `Managed node reported completion for ${mine.targetVersion ?? "an unknown target version"} instead of ${request.targetVersion}; no fallback.`,
+              );
+            }
+            if (version !== request.targetVersion) {
+              throw new RequiredWorkerProfileError(
+                `Managed node reconnected on ${version ?? "an unknown version"} instead of ${request.targetVersion}; no fallback.`,
+              );
+            }
+            return;
+          }
+        }
+        if (deadline.aborted) {
+          throw await describeTimeout();
+        }
+        await racePromiseWithAbortSignal(changed, deadline, () => undefined).catch(() => {});
+        changed = new Promise<void>((resolve) => (wake = resolve));
+      }
+    } finally {
+      unsubscribe();
+    }
+  };
+
+  const runAttempt = async (
+    proof: NodeWorkerSupervisorNodeProof,
+    request: ManagedNodeVersionRequest,
+  ): Promise<void> => {
+    if (!deps.canRequestUpdate(proof.nodeId)) {
+      throw new RequiredWorkerProfileError(
+        `Managed node ${proof.nodeId} is not on ${request.targetVersion} and cannot update itself from here; update it by hand. No fallback.`,
+      );
+    }
+    const result = await deps.requestUpdate({
+      nodeId: proof.nodeId,
+      connId: proof.connId,
+      pairingGeneration: proof.pairingGeneration,
+      targetVersion: request.targetVersion,
+      isDispatchAuthorized: () => {
+        try {
+          request.signal?.throwIfAborted();
+          request.assertCurrent();
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    });
+    if (!result.ok) {
+      throw new RequiredWorkerProfileError(
+        `Managed node did not accept the update to ${request.targetVersion}: ${result.error?.message ?? "no detail"}`,
+      );
+    }
+    const requestId = parseRequestId(result.payloadJSON);
+    if (!requestId) {
+      throw new RequiredWorkerProfileError(
+        "Managed node accepted the update without a request ID; no fallback.",
+      );
+    }
+    await waitForUpdate(proof, request, requestId);
+  };
+
+  return async function alignManagedNodeVersion(request: ManagedNodeVersionRequest): Promise<void> {
+    request.signal?.throwIfAborted();
+    request.assertCurrent();
+    const current = await racePromiseWithAbortSignal(
+      deps.getProof(request.nodeId),
+      request.signal,
+    );
+    request.assertCurrent();
+    const key = JSON.stringify([
+      request.nodeId,
+      request.persona.agentId,
+      request.persona.workspacePath,
+      request.targetVersion,
+    ]);
+    // An in-flight update for this exact persona and target is joined before any version or
+    // proof requirement: the node is legitimately offline or on the new version until it settles.
+    let attempt = attempts.get(key);
+    if (attempt) {
+      if (
+        current &&
+        !(isExactManagedNode(current, request) && isSameAuthority(attempt.proof, current))
+      ) {
+        throw new RequiredWorkerProfileError(
+          "Managed node pairing or persona differs from the update in progress; no fallback.",
+        );
+      }
+    } else {
+      if (!current) {
+        throw new RequiredWorkerProfileError(
+          `Managed node ${request.nodeId} is offline or has no current signed transport proof; no fallback.`,
+        );
+      }
+      if (!isExactManagedNode(current, request)) {
+        throw new RequiredWorkerProfileError(
+          "Managed node identity or workspace mismatch; no fallback.",
+        );
+      }
+      if ([...attempts.values()].some((other) => other.proof.nodeId === current.nodeId)) {
+        throw new RequiredWorkerProfileError(
+          "A different update is already in progress for this managed node; no fallback.",
+        );
+      }
+      if (deps.readVersion(current.nodeId, current.connId) === request.targetVersion) {
+        return;
+      }
+      const started = { proof: current, promise: runAttempt(current, request) };
+      attempt = started;
+      attempts.set(key, started);
+      const clear = () => {
+        if (attempts.get(key) === started) {
+          attempts.delete(key);
+        }
+      };
+      void started.promise.then(clear, clear);
+    }
+    const original = attempt.proof;
+    await racePromiseWithAbortSignal(attempt.promise, request.signal);
+    request.assertCurrent();
+    const live = await racePromiseWithAbortSignal(deps.getProof(request.nodeId), request.signal);
+    request.assertCurrent();
+    if (
+      !live ||
+      !isExactManagedNode(live, request) ||
+      !isSameAuthority(original, live) ||
+      deps.readVersion(live.nodeId, live.connId) !== request.targetVersion
+    ) {
+      throw new RequiredWorkerProfileError(
+        "Managed node is no longer the exact updated pairing and persona; no fallback.",
+      );
+    }
+  };
+}

@@ -2,7 +2,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { NODE_UPDATE_COMMAND } from "../../infra/node-commands.js";
 import { VERSION } from "../../version.js";
-import { readNodeUpdateStatus } from "../node-registry-private.js";
+import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../infra/node-runner-inventory.js";
+import {
+  getNodeWorkerSupervisorTransport,
+  readNodeUpdateStatus,
+  updateNodeRunnerInventory,
+} from "../node-registry-private.js";
 import { createClient } from "./devices.test-support.js";
 import { NodeEventHarness } from "./nodes.event.test-support.js";
 import { expectNodeFailure, invokeNodeRequest } from "./nodes.invoke.test-support.js";
@@ -155,6 +160,106 @@ it("does not mark a managed node update successful when an unrequested newer ver
   connect(h, "still-drifted", "2999.1.1");
   expect(status(h)).toEqual(rollback);
   connect(h, "exact-recovery", update.targetVersion);
+  expect(status(h)).toBeUndefined();
+});
+
+const managedPersona = { agentId: "example", workspacePath: "/data/example" };
+
+function publishManagedInventory(
+  h: NodeEventHarness,
+  connId: string,
+  workerType: "managed" | "persona" = "managed",
+) {
+  expect(
+    updateNodeRunnerInventory({
+      registry: h.nodeRegistry,
+      nodeId: "node-1",
+      connId,
+      declaration: {
+        protocolFeatures: [NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE],
+        workerHost: {
+          enabled: true,
+          capacity: { total: 1, available: 1 },
+          persona: { workerType, ...managedPersona },
+        },
+      },
+    }),
+  ).toEqual({ changed: true });
+}
+
+function alignManaged(h: NodeEventHarness, timeoutMs = 2_000) {
+  return expectDefined(
+    getNodeWorkerSupervisorTransport(h.nodeRegistry).alignManagedNodeVersion,
+    "managed alignment",
+  )({
+    nodeId: "node-1",
+    persona: managedPersona,
+    targetVersion: VERSION,
+    assertCurrent: () => {},
+    timeoutMs,
+  });
+}
+
+function updateRequests(client: ReturnType<typeof connect>) {
+  return vi
+    .mocked(client.socket.send)
+    .mock.calls.map(([data]) => JSON.parse(String(data)))
+    .filter((message) => message.event === "node.invoke.request")
+    .map((message) => message.payload);
+}
+
+it("aligns an exact managed node through the real registry and native update request", async () => {
+  const h = new NodeEventHarness();
+  h.nodeRegistry.refreshRuntimePolicy({
+    cloudWorkers: {
+      requiredAgentDevices: {
+        example: {
+          workerType: "managed",
+          deviceId: "node-1",
+          profileId: "example",
+          workspacePath: managedPersona.workspacePath,
+        },
+      },
+    },
+  });
+  const old = connect(h, "old", "2026.1.1");
+  publishManagedInventory(h, "old");
+  const running = alignManaged(h);
+  const outcome = expect(running).resolves.toBeUndefined();
+  await vi.waitFor(() => expect(updateRequests(old)).toHaveLength(1));
+  const [invoke] = updateRequests(old);
+  expect(invoke.command).toBe(NODE_UPDATE_COMMAND);
+  expect(JSON.parse(invoke.paramsJSON)).toEqual({ targetVersion: VERSION });
+  const requestId = "managed-request";
+  h.nodeRegistry.handleInvokeResult({
+    id: invoke.id,
+    nodeId: "node-1",
+    connId: "old",
+    ok: true,
+    payloadJSON: JSON.stringify({ requestId }),
+  });
+  await h.send(
+    old,
+    { requestId, phase: "restarting", targetVersion: VERSION },
+    "node.update.status",
+  );
+  const next = connect(h, "new", VERSION);
+  publishManagedInventory(h, "new");
+  await outcome;
+  expect(status(h)).toEqual({ requestId, phase: "done", targetVersion: VERSION });
+  expect(updateRequests(next)).toEqual([]);
+  await alignManaged(h);
+  expect(updateRequests(next)).toEqual([]);
+});
+
+it("does not ask an offline, ordinary or unproven node to update", async () => {
+  const h = new NodeEventHarness();
+  await expect(alignManaged(h)).rejects.toThrow(/offline or has no current signed transport/);
+  const client = connect(h, "old", "2026.1.1");
+  await expect(alignManaged(h)).rejects.toThrow(/no current signed transport/);
+  publishManagedInventory(h, "old", "persona");
+  await expect(alignManaged(h)).rejects.toThrow(/mismatch/);
+  expect(updateRequests(client)).toEqual([]);
   expect(status(h)).toBeUndefined();
 });
 

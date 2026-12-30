@@ -1,0 +1,309 @@
+import { describe, expect, it, vi } from "vitest";
+import type { NodeUpdateStatus } from "../../packages/gateway-protocol/src/schema/nodes.js";
+import type { NodeInvokeResult } from "./node-invoke.types.js";
+import {
+  createManagedNodeVersionAligner,
+  type ManagedNodeVersionRequest,
+} from "./node-managed-update.js";
+import { createNodeWorkerBundleTestNode } from "./worker-environments/node-worker-bundle.test-support.js";
+
+const NODE_ID = "node-1";
+const TARGET = "2026.12.24-beta.3";
+const OLD = "2026.12.01";
+const persona = { agentId: "example", workspacePath: "/data/example" };
+
+type Persona = { workerType: "managed" | "persona" } & typeof persona;
+
+function createHarness(initial: { workerType?: "managed" | "persona" } = {}) {
+  const initialPersona: Persona = { workerType: initial.workerType ?? "managed", ...persona };
+  const node = {
+    online: true,
+    connId: "conn-1",
+    version: OLD,
+    pairingIdentity: "key-a",
+    pairingGeneration: "gen-1",
+    persona: initialPersona,
+  };
+  let status: NodeUpdateStatus | undefined;
+  const observers = new Set<() => void>();
+  const notify = () => [...observers].forEach((observer) => observer());
+  const accepted: NodeInvokeResult = {
+    ok: true,
+    payloadJSON: JSON.stringify({ requestId: "update-1" }),
+  };
+  let issued!: () => void;
+  const requestIssued = new Promise<void>((resolve) => (issued = resolve));
+  const requestUpdate = vi.fn(async (_request: Parameters<RequestUpdate>[0]) => {
+    issued();
+    return accepted;
+  });
+  type RequestUpdate = Parameters<typeof createManagedNodeVersionAligner>[0]["requestUpdate"];
+  const canRequestUpdate = vi.fn(() => true);
+  const align = createManagedNodeVersionAligner({
+    getProof: async () =>
+      node.online
+        ? createNodeWorkerBundleTestNode({
+            nodeId: NODE_ID,
+            connId: node.connId,
+            pairingIdentity: node.pairingIdentity,
+            pairingGeneration: node.pairingGeneration,
+            workerHost: { persona: { ...node.persona } },
+          })
+        : undefined,
+    readVersion: (_nodeId, connId) =>
+      node.online && node.connId === connId ? node.version : undefined,
+    canRequestUpdate,
+    requestUpdate,
+    readStatus: () => status,
+    subscribe: (_nodeId, onChange) => {
+      observers.add(onChange);
+      return () => observers.delete(onChange);
+    },
+  });
+  const run = (overrides: Partial<ManagedNodeVersionRequest> = {}) =>
+    align({
+      nodeId: NODE_ID,
+      persona,
+      targetVersion: TARGET,
+      assertCurrent: () => {},
+      timeoutMs: 1_000,
+      ...overrides,
+    });
+  const setStatus = (next: NodeUpdateStatus) => {
+    status = next;
+    notify();
+  };
+  const reconnect = (patch: Partial<typeof node> = {}) => {
+    Object.assign(node, { connId: "conn-2", version: TARGET, ...patch });
+    notify();
+  };
+  const done: NodeUpdateStatus = { requestId: "update-1", phase: "done", targetVersion: TARGET };
+  return {
+    node,
+    run,
+    requestIssued,
+    requestUpdate,
+    canRequestUpdate,
+    setStatus,
+    reconnect,
+    done,
+  };
+}
+
+describe("managed node version alignment", () => {
+  it("does not update a managed node already on the Gateway version", async () => {
+    const h = createHarness();
+    h.node.version = TARGET;
+    await h.run();
+    expect(h.requestUpdate).not.toHaveBeenCalled();
+  });
+
+  it("rejects an offline node, an ordinary persona or another workspace without updating", async () => {
+    const offline = createHarness();
+    offline.node.online = false;
+    await expect(offline.run()).rejects.toThrow(/offline or has no current signed transport/);
+    const ordinary = createHarness({ workerType: "persona" });
+    await expect(ordinary.run()).rejects.toThrow(/mismatch/);
+    const other = createHarness();
+    await expect(
+      other.run({ persona: { ...persona, workspacePath: "/other" } }),
+    ).rejects.toThrow(/mismatch/);
+    for (const h of [offline, ordinary, other]) {
+      expect(h.requestUpdate).not.toHaveBeenCalled();
+    }
+  });
+
+  it("requests the native update once and continues after the verified reconnect", async () => {
+    const h = createHarness();
+    const running = h.run();
+    await h.requestIssued;
+    h.setStatus({ requestId: "update-1", phase: "restarting", targetVersion: TARGET });
+    h.reconnect();
+    h.setStatus(h.done);
+    await running;
+    expect(h.requestUpdate).toHaveBeenCalledTimes(1);
+    expect(h.requestUpdate).toHaveBeenCalledWith({
+      nodeId: NODE_ID,
+      connId: "conn-1",
+      pairingGeneration: "gen-1",
+      targetVersion: TARGET,
+      isDispatchAuthorized: expect.any(Function),
+    });
+  });
+
+  it("joins an update while the node is disconnected, before any proof is required", async () => {
+    const h = createHarness();
+    const first = new AbortController();
+    const firstRun = expect(h.run({ signal: first.signal })).rejects.toThrow(/aborted/);
+    await h.requestIssued;
+    h.node.online = false;
+    const joined = h.run();
+    first.abort(new Error("caller canceled"));
+    await firstRun;
+    h.node.online = true;
+    h.reconnect();
+    h.setStatus(h.done);
+    await joined;
+    expect(h.requestUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("joins while the node already shows the new version but the receipt is unsettled", async () => {
+    const h = createHarness();
+    const first = h.run();
+    await h.requestIssued;
+    h.reconnect();
+    let joinedSettled = false;
+    const joined = h.run().then(() => (joinedSettled = true));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.requestUpdate).toHaveBeenCalledTimes(1);
+    expect(joinedSettled).toBe(false);
+    h.setStatus(h.done);
+    await Promise.all([first, joined]);
+    expect(h.requestUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not join an update with a mismatched proof, persona or target", async () => {
+    const h = createHarness();
+    const first = expect(h.run()).rejects.toThrow(/changed during its update/);
+    await h.requestIssued;
+    h.node.pairingGeneration = "gen-2";
+    await expect(h.run()).rejects.toThrow(/differs from the update in progress/);
+    h.node.pairingGeneration = "gen-1";
+    await expect(h.run({ persona: { ...persona, agentId: "other" } })).rejects.toThrow(/mismatch/);
+    await expect(h.run({ targetVersion: "2999.1.1" })).rejects.toThrow(/different update/);
+    expect(h.requestUpdate).toHaveBeenCalledTimes(1);
+    h.reconnect({ pairingGeneration: "gen-2" });
+    h.setStatus(h.done);
+    await first;
+  });
+
+  it("reports the node's own failure reason", async () => {
+    const h = createHarness();
+    const outcome = expect(h.run()).rejects.toThrow(/failed: disk full/);
+    await h.requestIssued;
+    h.setStatus({ requestId: "update-1", phase: "failed", reason: "disk full" });
+    await outcome;
+  });
+
+  it("ignores another request's status and times out", async () => {
+    const h = createHarness();
+    const outcome = expect(h.run({ timeoutMs: 50 })).rejects.toThrow(/did not finish/);
+    await h.requestIssued;
+    h.setStatus({ requestId: "other", phase: "failed", reason: "someone else" });
+    await outcome;
+  });
+
+  it("refuses when the update request is rejected, lacks a request ID or is denied", async () => {
+    const rejected = createHarness();
+    rejected.requestUpdate.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "UNAVAILABLE", message: "node offline" },
+    });
+    await expect(rejected.run()).rejects.toThrow(/did not accept.*node offline/);
+    const unidentified = createHarness();
+    unidentified.requestUpdate.mockResolvedValueOnce({ ok: true, payloadJSON: "{}" });
+    await expect(unidentified.run()).rejects.toThrow(/without a request ID/);
+    const denied = createHarness();
+    denied.canRequestUpdate.mockReturnValue(false);
+    await expect(denied.run()).rejects.toThrow(/cannot update itself/);
+    expect(denied.requestUpdate).not.toHaveBeenCalled();
+  });
+
+  it("times out with an offline reason when the node never returns", async () => {
+    const h = createHarness();
+    const outcome = expect(h.run({ timeoutMs: 50 })).rejects.toThrow(/node is offline/);
+    await h.requestIssued;
+    h.node.online = false;
+    await outcome;
+  });
+
+  it("rejects completion for a different or missing target even after an exact reconnect", async () => {
+    for (const targetVersion of [OLD, undefined]) {
+      const h = createHarness();
+      const outcome = expect(h.run()).rejects.toThrow(/reported completion for .* instead of/);
+      await h.requestIssued;
+      h.reconnect();
+      h.setStatus({ requestId: "update-1", phase: "done", targetVersion });
+      await outcome;
+    }
+  });
+
+  it("rejects a reconnect on the wrong version", async () => {
+    const h = createHarness();
+    const outcome = expect(h.run()).rejects.toThrow(new RegExp(`${OLD} instead of ${TARGET}`));
+    await h.requestIssued;
+    h.reconnect({ version: OLD });
+    h.setStatus(h.done);
+    await outcome;
+  });
+
+  it("rejects a reconnect with a changed pairing generation or persona", async () => {
+    for (const patch of [
+      { pairingGeneration: "gen-2" },
+      { persona: { workerType: "managed" as const, ...persona, workspacePath: "/other" } },
+    ]) {
+      const h = createHarness();
+      const outcome = expect(h.run()).rejects.toThrow(/changed during its update/);
+      await h.requestIssued;
+      h.reconnect(patch);
+      h.setStatus(h.done);
+      await outcome;
+    }
+  });
+
+  it("does not dispatch if the caller loses authority before the native send", async () => {
+    const h = createHarness();
+    let current = true;
+    let authorize!: () => boolean;
+    let finish!: (result: NodeInvokeResult) => void;
+    let issued!: () => void;
+    const ready = new Promise<void>((resolve) => (issued = resolve));
+    h.requestUpdate.mockImplementationOnce(({ isDispatchAuthorized }) => {
+      authorize = isDispatchAuthorized;
+      issued();
+      return new Promise<NodeInvokeResult>((resolve) => (finish = resolve));
+    });
+    const outcome = expect(h.run({
+      assertCurrent: () => {
+        if (!current) {
+          throw new Error("authority changed");
+        }
+      },
+    })).rejects.toThrow(/did not accept.*authority changed/);
+    await ready;
+    expect(authorize()).toBe(true);
+    current = false;
+    expect(authorize()).toBe(false);
+    finish({ ok: false, error: { message: "authority changed" } });
+    await outcome;
+  });
+
+  it("revalidates the caller's authority before and after the update", async () => {
+    const stale = createHarness();
+    await expect(
+      stale.run({
+        assertCurrent: () => {
+          throw new Error("authority changed");
+        },
+      }),
+    ).rejects.toThrow(/authority changed/);
+    expect(stale.requestUpdate).not.toHaveBeenCalled();
+
+    const h = createHarness();
+    let current = true;
+    const outcome = expect(
+      h.run({
+        assertCurrent: () => {
+          if (!current) {
+            throw new Error("authority changed");
+          }
+        },
+      }),
+    ).rejects.toThrow(/authority changed/);
+    await h.requestIssued;
+    current = false;
+    h.reconnect();
+    h.setStatus(h.done);
+    await outcome;
+  });
+});
