@@ -12,6 +12,7 @@ import ai.openclaw.app.i18n.nativeText
 import ai.openclaw.app.i18n.resolveNativeText
 import ai.openclaw.app.node.parseJsonParamsObject
 import ai.openclaw.app.nonBlankString
+import kotlinx.serialization.json.JsonPrimitive
 import java.net.URI
 import java.util.Base64
 import java.util.Locale
@@ -337,6 +338,13 @@ internal fun decodeGatewaySetupCode(rawInput: String): GatewaySetupCode? {
     val obj = parseJsonParamsObject(decoded) ?: return null
     val url = obj.nonBlankString("url").orEmpty()
     if (url.isEmpty()) return null
+    // Current native setup codes include the issuer's expiration. Old codes remain valid.
+    obj["expiresAtMs"]?.let {
+      val expiresAtMs =
+        (it as? JsonPrimitive)?.takeUnless { value -> value.isString }?.content?.toLongOrNull()
+          ?: return null
+      if (expiresAtMs <= System.currentTimeMillis()) return null
+    }
     val bootstrapToken = obj.nonBlankString("bootstrapToken")
     val token = obj.nonBlankString("token")
     val password = obj.nonBlankString("password")
