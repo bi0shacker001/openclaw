@@ -2,7 +2,7 @@ import { Show } from "solid-js";
 import { Icon } from "../../components/solid/icon.tsx";
 import { Switch } from "../../components/solid/switch.tsx";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
-import type { PluginCatalogItem } from "../../lib/plugins/index.ts";
+import type { PluginCatalogItem, PluginInstallRequest } from "../../lib/plugins/index.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { renderPluginAskAction } from "./overview.tsx";
 import { pluginRowKey } from "./plugin-row-message.tsx";
@@ -16,6 +16,7 @@ type PluginLifecycleProps = {
   onSettings: () => void;
   settingsHref: string;
   onUninstall: (pluginId: string, rowKey: string) => void;
+  onUpdate?: (request: PluginInstallRequest, rowKey: string) => void;
   onAskPlugin?: () => void;
   signInServer?: string;
   mcpLoginBusy?: boolean;
@@ -70,7 +71,13 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
     props.mutationBlockedReason ??
     (props.plugin.state === "needs-setup" ? t("pluginsPage.setupRequiredNotice") : null);
   const canToggle = () => props.canMutate && props.plugin.state !== "needs-setup";
-  const leading = () => Boolean(props.signInServer || props.onAskPlugin || props.plugin.removable);
+  const leading = () =>
+    Boolean(
+      props.signInServer ||
+      props.onAskPlugin ||
+      props.plugin.removable ||
+      (props.plugin.update && props.onUpdate),
+    );
   const awaitingSignIn = () => Boolean(props.signInServer) && props.plugin.enabled;
   return (
     <>
@@ -89,6 +96,21 @@ export function PluginLifecycle(props: PluginLifecycleProps & { plugin: PluginCa
         )}
       </Show>
       {renderPluginAskAction(props.onAskPlugin, false)}
+      {props.plugin.installed && props.plugin.update && props.onUpdate ? (
+        <Action
+          kind="install"
+          label={t("pluginsPage.update")}
+          class="oc-action-secondary"
+          blockedReason={props.mutationBlockedReason}
+          allowed={props.canMutate}
+          onClick={() => {
+            const update = props.plugin.update;
+            if (update) {
+              props.onUpdate?.(update, key());
+            }
+          }}
+        />
+      ) : null}
       {props.plugin.removable ? (
         <Action
           kind="uninstall"

@@ -64,6 +64,7 @@ import {
   projectPluginCatalogCategoryFacts,
   resolveInstalledPluginPresentation,
   resolveInstalledHostedOfficialEntry,
+  resolveInstalledPluginUpdateAction,
   resolveOfficialEntryById,
 } from "./management-catalog.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
@@ -184,6 +185,7 @@ export const listManagedPlugins = withManagedPluginCache(
     metadata?: PluginMetadataSnapshot;
     cachedCatalogOnly?: boolean;
     runtimeVersion?: boolean;
+    updateActions?: boolean;
   }): Promise<PluginsListResult> => {
     const sourceConfig = resolvePluginActivationSourceConfig({ config: params.config });
     const env = params.env ?? process.env;
@@ -301,6 +303,19 @@ export const listManagedPlugins = withManagedPluginCache(
         recommendedPrompts: manifest?.recommendedPrompts,
       };
       Object.assign(plugin, projectPluginCatalogCategoryFacts(manifest, enabled));
+      const update =
+        params.updateActions && record.origin !== "bundled"
+          ? resolveInstalledPluginUpdateAction({
+              pluginId: record.pluginId,
+              installOwner,
+              installRecord,
+              enabled,
+              env,
+            })
+          : undefined;
+      if (update) {
+        plugin.update = update;
+      }
       if (record.packageName) {
         plugin.packageName = record.packageName;
       }

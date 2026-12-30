@@ -3,7 +3,7 @@ import { routePageSpec } from "../../app-route-paths.ts";
 import type { SolidRouteProps } from "../../app-route-types.tsx";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorReadAccess } from "../../app/operator-access.ts";
-import type { PluginListResult } from "../../lib/plugins/index.ts";
+import { pluginListParams, type PluginListResult } from "../../lib/plugins/index.ts";
 import { pluginsRouteLocation, type PluginsRouteData } from "./route-data.ts";
 
 type PluginsSurface = "discovery" | "settings";
@@ -37,10 +37,12 @@ function definePluginsPage(routeId: "plugins" | "plugin-settings", surface: Plug
           gatewaySnapshot: { ...snapshot },
           generation: snapshot.pluginCapabilities?.generation,
           signal,
-          result: snapshot.client.request<PluginListResult>("plugins.list", {}, { signal }).then(
-            (value) => ({ value }),
-            (error: unknown) => ({ error }),
-          ),
+          result: snapshot.client
+            .request<PluginListResult>("plugins.list", pluginListParams(snapshot), { signal })
+            .then(
+              (value) => ({ value }),
+              (error: unknown) => ({ error }),
+            ),
         };
       }
       return data;

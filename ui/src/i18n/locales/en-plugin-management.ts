@@ -424,6 +424,7 @@ const enPluginManagement = {
     conversationAccessDescription: "Allows hooks to inspect conversation content.",
     version: "Version",
     uninstall: "Uninstall",
+    update: "Update",
     hubTablistLabel: "Plugins sections",
     workshopTab: "Workshop",
     featuredTitle: "Featured",

@@ -360,24 +360,47 @@ export function createPluginsConsent(host: {
     ) {
       return;
     }
+    const isUpdate = request.mode === "update";
     const installed = host
       .getResult()
       ?.plugins.find(
         (plugin) =>
           plugin.installed &&
-          (request.source === "official" || request.source === "bundled"
-            ? plugin.id === request.pluginId
-            : request.source === "clawhub"
-              ? plugin.packageName === request.packageName
-              : "expectedPluginId" in request && plugin.id === request.expectedPluginId),
+          (isUpdate
+            ? "expectedPluginId" in request && plugin.id === request.expectedPluginId
+            : request.source === "official" || request.source === "bundled"
+              ? plugin.id === request.pluginId
+              : request.source === "clawhub"
+                ? plugin.packageName === request.packageName
+                : "expectedPluginId" in request && plugin.id === request.expectedPluginId),
       );
+    // An update targets exactly one installed plugin and only on its own row.
+    if (
+      isUpdate &&
+      (!installed ||
+        !installed.update ||
+        !("expectedPluginId" in request) ||
+        installIdentity !== pluginRowKey(installed.id) ||
+        request.expectedPluginId !== installed.update.expectedPluginId ||
+        request.enable !== installed.enabled ||
+        request.source !== installed.update.source ||
+        (request.source === "npm" &&
+          installed.update.source === "npm" &&
+          request.spec !== installed.update.spec) ||
+        (request.source === "clawhub" &&
+          installed.update.source === "clawhub" &&
+          (request.packageName !== installed.update.packageName ||
+            request.version !== installed.update.version)))
+    ) {
+      return;
+    }
     const messages = host.getMessages();
     const saved =
       messages[installIdentity] ?? (installed ? messages[pluginRowKey(installed.id)] : undefined);
     if (
       saved?.savedInstall ||
       previous?.savedPluginId ||
-      (retryReceipt && (installed || previous !== retryReceipt))
+      (retryReceipt && ((installed && !isUpdate) || previous !== retryReceipt))
     ) {
       return;
     }

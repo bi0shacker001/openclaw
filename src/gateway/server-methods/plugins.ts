@@ -129,6 +129,7 @@ export const pluginsHandlers: GatewayRequestHandlers = {
         config: context.getRuntimeConfig(),
         cachedCatalogOnly: true,
         ...(params.runtimeVersion === true && !params.projection ? { runtimeVersion: true } : {}),
+        ...(params.updateActions === true && !params.projection ? { updateActions: true } : {}),
       });
       if (params.projection === "names") {
         respond(true, { plugins: catalog.plugins.map(({ name }) => ({ name })) }, undefined);

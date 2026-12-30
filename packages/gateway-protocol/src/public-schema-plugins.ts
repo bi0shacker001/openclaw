@@ -2,6 +2,7 @@ export {
   CapabilityConsentErrorDetailsSchema,
   PluginCatalogEntrySchema,
   PluginCatalogInstallActionSchema,
+  PluginCatalogUpdateActionSchema,
   PluginDecisionProviderStatusSchema,
   PluginDeclaredSurfaceSchema,
   PluginDeclaredSurfaceWideningSchema,

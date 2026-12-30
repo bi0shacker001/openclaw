@@ -18,6 +18,38 @@ import "../../styles/settings.css";
 import "../../styles/carapace-control-ui.css";
 import "../../styles/plugins.css";
 
+it("shows Update only for a native update action and routes it unchanged", async () => {
+  await i18n.setLocale("en");
+  await page.viewport(1440, 900);
+  const update = {
+    mode: "update",
+    enable: true,
+    source: "npm",
+    spec: "workboard-plugin@1.0.0",
+    expectedPluginId: "workboard",
+  } as const;
+  const onUpdate = vi.fn();
+  const withUpdate = mountSolid(() => (
+    <PluginSettingsDetail
+      {...createPluginSettingsDetailProps(createResult(createPlugin({ update })), { onUpdate })}
+    />
+  ));
+  flush();
+  const button = withUpdate.container.querySelector<HTMLButtonElement>(
+    '[aria-label="Update Workboard"]',
+  )!;
+  button.click();
+  expect(onUpdate).toHaveBeenCalledExactlyOnceWith(update, "plugin:workboard");
+
+  const without = mountSolid(() => (
+    <PluginSettingsDetail
+      {...createPluginSettingsDetailProps(createResult(createPlugin()), { onUpdate })}
+    />
+  ));
+  flush();
+  expect(without.container.querySelector('[aria-label="Update Workboard"]')).toBeNull();
+});
+
 it("retains focused lifecycle controls across settings reads and uses current mutation state", async () => {
   await i18n.setLocale("en");
   await page.viewport(1440, 900);
