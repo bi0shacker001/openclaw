@@ -9,6 +9,7 @@ import { withUpdateCommandExecutor } from "../cli/update-cli/update-command-exec
 import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { downloadForkPackage, isForkVersion, usesForkFeed } from "../infra/fork-release.js";
+import { parseForkVersion } from "../infra/fork-version.js";
 import { cancelUnreadResponseBody } from "../infra/http-body.js";
 import {
   normalizeNpmViewMetadata,
@@ -67,13 +68,20 @@ type NodeUpdateParams = {
 export async function prepareNodeRuntimeUpdate(
   params: NodeUpdateParams,
 ): Promise<PreparedNodeRuntimeUpdate> {
-  if (usesForkFeed() && isForkVersion(params.targetVersion)) {
+  if (usesForkFeed()) {
+    if (!isForkVersion(params.targetVersion)) {
+      throw new Error("The requested update is not an OMW fork release.");
+    }
+    const channel = parseForkVersion(params.targetVersion)?.upstream?.includes("-beta.")
+      ? "beta"
+      : "stable";
     return withInstallWorkspace("openclaw-node-fork-", async (cwd) => {
       const fork = await downloadForkPackage(
         cwd,
         params.targetVersion,
         AUTO_UPDATE_STEP_TIMEOUT_MS,
         params.signal,
+        channel,
       );
       return prepareRuntime(params, fork);
     });

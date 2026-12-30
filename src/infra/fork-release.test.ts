@@ -45,3 +45,31 @@ it("rejects a checksum mismatch", async () => {
     "checksum mismatch",
   );
 });
+
+it("recognizes modern and legacy fork versions", () => {
+  expect(isForkVersion("2026.12.24-beta.3.omw.32")).toBe(true);
+  expect(isForkVersion("2026.12.24-omw.32")).toBe(true);
+  expect(isForkVersion("2026.12.24-beta.3.omw.0")).toBe(false);
+});
+it("pins a modern fork release to its exact feed entry", async () => {
+  const modern = "2026.12.24-beta.3.omw.32";
+  const modernUrl =
+    "https://github.com/bi0shacker001/openclaw/releases/download/v" + modern + "/openclaw.tgz";
+  const fetch = vi.fn().mockResolvedValue(
+    Response.json({
+      tag_name: "v" + modern,
+      draft: false,
+      prerelease: false,
+      assets: [
+        {
+          name: "openclaw.tgz",
+          browser_download_url: modernUrl,
+          digest: "sha256:" + "b".repeat(64),
+        },
+      ],
+    }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  expect(await forkRelease(modern)).toMatchObject({ version: modern, url: modernUrl });
+  expect(fetch.mock.calls[0][0]).toMatch(/releases\/tags\/v2026\.12\.24-beta\.3\.omw\.32$/u);
+});

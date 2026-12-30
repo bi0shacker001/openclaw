@@ -1,4 +1,5 @@
 import { compareBuild, parse, type SemVer } from "semver";
+import { parseForkVersion } from "./fork-version.js";
 
 const RELEASE_PREFIX_RE = /^\d{4}\./;
 
@@ -20,6 +21,14 @@ function toOpenClawComparableVersion(version: SemVer): string {
 }
 
 export function compareOpenClawSemver(left: SemVer, right: SemVer): number {
+  const leftFork = parseForkVersion(left.version);
+  const rightFork = parseForkVersion(right.version);
+  if (leftFork && rightFork && leftFork.dateCore === rightFork.dateCore) {
+    if (leftFork.revision !== rightFork.revision) {
+      return leftFork.revision < rightFork.revision ? -1 : 1;
+    }
+    return 0;
+  }
   return compareBuild(toOpenClawComparableVersion(left), toOpenClawComparableVersion(right));
 }
 
@@ -32,13 +41,16 @@ export function parseOpenClawReleaseVersion(value: string): SemVer | null {
   if (parsed.minor < 1 || parsed.minor > 12 || parsed.patch < 1) {
     return null;
   }
+  if (parseForkVersion(trimmed) !== null) {
+    return parsed;
+  }
 
   const [label, sequence] = parsed.prerelease;
   const isStable = parsed.prerelease.length === 0;
   const isCorrection = isOpenClawCorrectionSemver(parsed) && typeof label === "number" && label > 0;
   const isPrerelease =
     parsed.prerelease.length === 2 &&
-    (label === "alpha" || label === "beta" || label === "omw") &&
+    (label === "alpha" || label === "beta") &&
     typeof sequence === "number" &&
     sequence > 0;
   if (!isStable && !isCorrection && !isPrerelease) {

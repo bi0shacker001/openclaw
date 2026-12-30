@@ -66,7 +66,19 @@ jobs:
     outputs:
       commits: ${{ needs.sync.outputs.commits || steps.list.outputs.commits }}
       tip: ${{ needs.sync.outputs.tip || github.sha }}
+      bridge: ${{ steps.release_mode.outputs.bridge }}
     steps:
+      - id: release_mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          releases=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          if jq -e 'any(.[]; .draft == false and ((.tag_name | test("^v[0-9]{4}\\.[0-9]+\\.[0-9]+-beta\\.[0-9]+\\.omw\\.[0-9]+$")) or ((.body // "") | contains("OMW updater compatibility bridge"))))' <<< "$releases" >/dev/null; then
+            echo bridge=false >> "$GITHUB_OUTPUT"
+          else
+            echo bridge=true >> "$GITHUB_OUTPUT"
+          fi
       - id: list
         if: needs.sync.result == 'skipped'
         env:
@@ -104,9 +116,14 @@ jobs:
           package-manager-cache: false
       - run: corepack enable && pnpm install --frozen-lockfile --ignore-scripts
       - name: Stamp fork version from the upstream package version
+        env:
+          LEGACY_BRIDGE: ${{ needs.revisions.outputs.bridge }}
         run: |
           base=$(node -p 'require("./package.json").version')
-          npm pkg set version="${base%%-*}-omw.$GITHUB_RUN_NUMBER"
+          mode=()
+          if [[ "$LEGACY_BRIDGE" == true ]]; then mode=(--legacy-bridge); fi
+          version=$(node --import ./scripts/tsx.mjs scripts/fork-release-version.mts "$base" "$GITHUB_RUN_NUMBER" "${mode[@]}")
+          npm pkg set version="$version"
       - run: pnpm build:package
         env:
           OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB: '8192'
@@ -134,9 +151,47 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ needs.revisions.outputs.tip }}
+          LEGACY_BRIDGE: ${{ needs.revisions.outputs.bridge }}
         run: |
           set -euo pipefail
           export GH_REPO="$GITHUB_REPOSITORY"
+          # The existing successful package job qualifies the exact public source commit.
+          # This is metadata for the native Dev source installer, not a source/release branch.
+          source_version=$(gh api "repos/$GH_REPO/contents/package.json?ref=$TARGET" --jq .content | base64 -d | jq -er .version)
+          info=$(tar -xOzf openclaw.tgz package/dist/build-info.json)
+          version=$(jq -er --arg sha "$TARGET" 'select(.commit == $sha) | .version' <<< "$info")
+          test "$(tar -xOzf openclaw.tgz package/package.json | jq -r .version)" = "$version"
+          if [[ "$LEGACY_BRIDGE" == true || "$source_version" != *-* ]]; then
+            [[ "$version" == "${source_version%%-*}-omw.$GITHUB_RUN_NUMBER" ]]
+          else
+            [[ "$version" == "$source_version.omw.$GITHUB_RUN_NUMBER" ]]
+          fi
+          tip=$(gh api "repos/$GH_REPO/git/ref/heads/omw/develop" --jq .object.sha)
+          if [[ "$tip" != "$TARGET" ]]; then echo "Superseded by $tip"; exit 0; fi
+          digest=$(sha256sum openclaw.tgz | cut -d' ' -f1)
+          metadata=$(jq -cn --arg sourceCommit "$TARGET" --arg sourceVersion "$source_version" --arg version "$version" --argjson runNumber "$GITHUB_RUN_NUMBER" --argjson workflowRunId "$GITHUB_RUN_ID" --arg archiveSha256 "$digest" '{sourceCommit:$sourceCommit,sourceVersion:$sourceVersion,version:$version,runNumber:$runNumber,workflowRunId:$workflowRunId,archiveSha256:$archiveSha256}')
+          dev_ref=refs/heads/omw/dev-qualified
+          previous=$(gh api "repos/$GH_REPO/git/matching-refs/heads/omw/dev-qualified" --jq '.[] | select(.ref == "refs/heads/omw/dev-qualified") | .object.sha')
+          # Use an ordinary native Git metadata-only commit/ref update. No extra credentials.
+          metadata_repo="$RUNNER_TEMP/openclaw-dev-qualification"
+          git init -q "$metadata_repo"
+          git -C "$metadata_repo" config user.name 'github-actions[bot]'
+          git -C "$metadata_repo" config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git -C "$metadata_repo" config credential.https://github.com.helper '!gh auth git-credential'
+          git -C "$metadata_repo" remote add origin "$GITHUB_SERVER_URL/$GH_REPO.git"
+          parent=()
+          if [[ -n "$previous" ]]; then
+            previous_run=$(gh api "repos/$GH_REPO/git/commits/$previous" --jq .message | jq -er .runNumber)
+            if (( previous_run > GITHUB_RUN_NUMBER )); then echo "Superseded qualification"; exit 0; fi
+            git -C "$metadata_repo" fetch --depth=1 --no-tags origin "$dev_ref"
+            test "$(git -C "$metadata_repo" rev-parse FETCH_HEAD)" = "$previous"
+            parent=(-p "$previous")
+          fi
+          empty_tree=$(git -C "$metadata_repo" mktree </dev/null)
+          qualified=$(printf '%s\n' "$metadata" | git -C "$metadata_repo" commit-tree "$empty_tree" "${parent[@]}")
+          git -C "$metadata_repo" push origin "$qualified:$dev_ref"
+          test "$(git -C "$metadata_repo" ls-remote origin "$dev_ref" | cut -f1)" = "$qualified"
+          echo "Qualified fork Dev source $TARGET as $version"
           checkpoint=$(gh api "repos/$GH_REPO/git/matching-refs/heads/omw/sync-state" --jq '.[] | select(.ref == "refs/heads/omw/sync-state") | .object.sha')
           if [[ -z "$checkpoint" ]]; then
             echo "Waiting for first upstream beta sync"
@@ -154,21 +209,31 @@ jobs:
           gh api "repos/openclaw/openclaw/releases/tags/v$beta" --jq '.prerelease and (.draft | not)' | grep -qx true
           source=$(jq -er .upstream <<< "$state")
           test "$(gh api "repos/openclaw/openclaw/commits/v$beta" --jq .sha)" = "$source"
-          source_version=$(gh api "repos/$GH_REPO/contents/package.json?ref=$TARGET" --jq .content | base64 -d | jq -er .version)
           if [[ "$source_version" != "$beta" ]]; then
             echo "Package built from $source_version; upstream beta $beta is not selected for release."
             exit 0
           fi
-          info=$(tar -xOzf openclaw.tgz package/dist/build-info.json)
-          version=$(jq -er --arg sha "$TARGET" 'select(.commit == $sha) | .version' <<< "$info")
-          [[ "$version" == "${beta%%-*}-omw.$GITHUB_RUN_NUMBER" ]]
+          bridge_note=""
+          if [[ "$LEGACY_BRIDGE" == true ]]; then
+            [[ "$version" == "${beta%%-*}-omw.$GITHUB_RUN_NUMBER" ]]
+            # Only one legacy-named release needs to move Latest to the compatible updater.
+            releases=$(gh api "repos/$GH_REPO/releases?per_page=100")
+            if jq -e 'any(.[]; .draft == false and ((.tag_name | test("^v[0-9]{4}\\.[0-9]+\\.[0-9]+-beta\\.[0-9]+\\.omw\\.[0-9]+$")) or ((.body // "") | contains("OMW updater compatibility bridge"))))' <<< "$releases" >/dev/null; then
+              echo "Compatibility bridge already published"; exit 0
+            fi
+            release_mode=(--latest)
+            bridge_note=" OMW updater compatibility bridge."
+          else
+            [[ "$version" == "$beta.omw.$GITHUB_RUN_NUMBER" ]]
+            release_mode=(--prerelease --latest=false)
+          fi
           test "$(tar -xOzf openclaw.tgz package/package.json | jq -r .version)" = "$version"
           tag="v$version"
           sha256sum openclaw.tgz > SHA256SUMS
           tip=$(gh api "repos/$GH_REPO/git/ref/heads/omw/develop" --jq .object.sha)
           if [[ "$tip" != "$TARGET" ]]; then echo "Superseded by $tip"; exit 0; fi
           if gh release view "$tag" --json isDraft --jq '.isDraft' | grep -qx false; then exit 0; fi
-          gh release create "$tag" --target "$TARGET" --latest \
+          gh release create "$tag" --target "$TARGET" "${release_mode[@]}" \
             --title "OpenClaw $version" \
-            --notes "Upstream v$beta ($source). Built by $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" \
+            --notes "Upstream v$beta ($source). Built by $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID$bridge_note" \
             openclaw.tgz SHA256SUMS

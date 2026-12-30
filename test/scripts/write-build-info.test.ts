@@ -106,3 +106,26 @@ it("stamps the model catalog with its last manifest change, not the build time",
   fs.writeFileSync(path.join(rootDir, "extensions/anthropic/openclaw.plugin.json"), "{}\n");
   expect(build().modelCatalogUpdatedAt).toBe(timestamp);
 });
+
+it("stamps the qualified fork Dev version without editing the checked-out package", () => {
+  const rootDir = createPackage();
+  const manifest = path.join(rootDir, "package.json");
+  fs.writeFileSync(manifest, '{"version":"2026.12.24-beta.3"}\n');
+  const source = fs.readFileSync(manifest, "utf8");
+  const info = resolveBuildInfo({
+    rootDir,
+    env: { GIT_COMMIT: sha, OPENCLAW_FORK_DEV_VERSION: "2026.12.24-beta.3.omw.34" },
+    now: () => new Date(timestamp),
+    execFileSync: unavailableGit,
+  });
+  expect(info.version).toBe("2026.12.24-beta.3.omw.34");
+  expect(info.buildId).toContain("2026.12.24-beta.3.omw.34-");
+  expect(fs.readFileSync(manifest, "utf8")).toBe(source);
+  expect(() =>
+    resolveBuildInfo({
+      rootDir,
+      env: { GIT_COMMIT: sha, OPENCLAW_FORK_DEV_VERSION: "2026.12.24-beta.4.omw.34" },
+      execFileSync: unavailableGit,
+    }),
+  ).toThrow("does not match");
+});

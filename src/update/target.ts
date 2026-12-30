@@ -2,7 +2,14 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { validRange } from "semver";
 import { readArchiveEntry } from "../infra/archive.js";
-import { downloadForkPackage, isForkVersion, usesForkFeed } from "../infra/fork-release.js";
+import { readForkDevQualification } from "../infra/fork-dev.js";
+import {
+  downloadForkPackage,
+  FORK_DEV_BRANCH,
+  FORK_GIT_SOURCE,
+  isForkVersion,
+  usesForkFeed,
+} from "../infra/fork-release.js";
 import { gitCommitPrefixesMatch } from "../infra/git-commit.js";
 import { gitCommandArgv, gitReadOnlyEnvironment } from "../infra/git-exec.js";
 import { packNpmSpecToArchive, withInstallWorkspace } from "../infra/install-source-utils.js";
@@ -42,7 +49,7 @@ export type UpdateTarget = {
   engines?: { node?: string };
   schemaVersions?: OpenClawSchemaVersions;
 } & (
-  | { kind: "git"; checkout: string; sha: string; replayedRoot?: string }
+  | { kind: "git"; checkout: string; sha: string; replayedRoot?: string; forkDevVersion?: string }
   | { kind: "package"; spec: string; archivePath?: string }
 );
 
@@ -182,6 +189,8 @@ export async function resolveTarget(params: {
           cwd,
           isForkVersion(requestedTag) ? requestedTag : undefined,
           timeoutMs,
+          undefined,
+          params.channel as "stable" | "beta",
         );
         return {
           kind: "package",
@@ -195,6 +204,13 @@ export async function resolveTarget(params: {
       return params.staging
         ? resolve(params.staging)
         : withInstallWorkspace("fork-update-", resolve);
+    }
+    if (
+      usesForkFeed() &&
+      spec === `openclaw@${requestedTag}` &&
+      canResolveRegistryVersionForPackageTarget(spec)
+    ) {
+      throw new Error("OMW updates require an exact fork release or the selected fork channel");
     }
     if (!canResolveRegistryVersionForPackageTarget(spec) || spec !== `openclaw@${requestedTag}`) {
       if (spec.startsWith("file:")) {
@@ -296,6 +312,45 @@ export async function resolveTarget(params: {
     }
     throw new Error(`git ${args[0]} failed: ${result.stderr.slice(-8192)}`);
   };
+  // Fork Dev uses an exact successful native package-job source pin, not upstream main
+  // or locally replayed unqualified commits. Use the normal release worktree below.
+  if (usesForkFeed() && params.channel === "dev") {
+    const qualification = await readForkDevQualification();
+    if (params.tag || (params.sha && params.sha.toLowerCase() !== qualification.sourceCommit)) {
+      throw new Error("Fork Dev selects the latest qualified fork source commit.");
+    }
+    const origin = await git(["remote", "get-url", "origin"]);
+    if (origin !== FORK_GIT_SOURCE) {
+      throw new Error("Fork Dev requires an existing OMW fork checkout.");
+    }
+    await git([
+      "fetch",
+      "--no-tags",
+      "origin",
+      `refs/heads/${FORK_DEV_BRANCH}:refs/remotes/origin/${FORK_DEV_BRANCH}`,
+    ]);
+    await git([
+      "merge-base",
+      "--is-ancestor",
+      qualification.sourceCommit,
+      `refs/remotes/origin/${FORK_DEV_BRANCH}`,
+    ]);
+    const source = JSON.parse(
+      await git(["show", `${qualification.sourceCommit}:package.json`]),
+    ) as { version: string; engines?: { node?: string } };
+    if (source.version !== qualification.sourceVersion) {
+      throw new Error("Qualified Dev source version does not match its manifest.");
+    }
+    return {
+      kind: "git",
+      checkout,
+      sha: qualification.sourceCommit,
+      version: qualification.version,
+      forkDevVersion: qualification.version,
+      engines: source.engines,
+      schemaVersions: parsePackageOpenClawSchemaVersions(source),
+    };
+  }
   const steps: UpdateStepResult[] = [];
   const step = (name: string, argv: string[], cwd: string): RunStepOptions => ({
     name,

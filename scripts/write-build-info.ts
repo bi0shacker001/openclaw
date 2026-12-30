@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { formatForkVersion, parseForkVersion } from "../src/infra/fork-version.ts";
 import { normalizeControlUiBuildInfo } from "../ui/src/build-info-normalizers.ts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 
@@ -137,8 +138,23 @@ export function resolveBuildInfo(options: ResolveBuildInfoOptions = {}): BuildIn
   if (releaseFlag && releaseFlag !== "1") {
     throw new Error("OPENCLAW_CONTROL_UI_RELEASE_BUILD must be 1 when set");
   }
+  const packageVersion = readPackageVersion(rootDir);
+  const requestedVersion = env.OPENCLAW_FORK_DEV_VERSION?.trim();
+  let version = packageVersion;
+  if (requestedVersion) {
+    const parsed = parseForkVersion(requestedVersion);
+    if (
+      !parsed ||
+      !packageVersion ||
+      formatForkVersion(packageVersion, parsed.revision, { legacyBridge: parsed.legacy }) !==
+        requestedVersion
+    ) {
+      throw new Error("Fork Dev build version does not match the checked-out source version.");
+    }
+    version = requestedVersion;
+  }
   const buildId = normalizeControlUiBuildInfo({
-    version: readPackageVersion(rootDir),
+    version,
     commit,
     builtAt,
     release: releaseFlag === "1",
@@ -146,7 +162,7 @@ export function resolveBuildInfo(options: ResolveBuildInfoOptions = {}): BuildIn
   }).buildId;
 
   return {
-    version: readPackageVersion(rootDir),
+    version,
     commit,
     builtAt,
     modelCatalogUpdatedAt: resolveModelCatalogUpdatedAt(rootDir, execFileSyncImpl, builtAt),

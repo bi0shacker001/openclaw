@@ -243,7 +243,7 @@ export function startNodeHostAutoUpdate(params: {
       if (!preferred || !isNewer(preferred)) {
         throw new Error("Managed node updates require a newer exact Gateway version.");
       }
-      if (channel === "stable" && usesForkFeed()) {
+      if ((channel === "stable" || channel === "beta") && usesForkFeed()) {
         if (!isForkVersion(preferred)) {
           throw new Error("The gateway requested a different update source.");
         }
@@ -259,7 +259,7 @@ export function startNodeHostAutoUpdate(params: {
       }
       return preferred;
     }
-    if (channel === "stable" && usesForkFeed() && preferred) {
+    if ((channel === "stable" || channel === "beta") && usesForkFeed() && preferred) {
       if (!isForkVersion(preferred)) {
         throw new Error("The gateway requested a different update source.");
       }

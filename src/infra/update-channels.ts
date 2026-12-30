@@ -1,5 +1,6 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { parse as parseSemver, type SemVer } from "semver";
+import { isForkVersion } from "./fork-version.js";
 import { compareSemverStrings } from "./npm-registry-spec.js";
 import { normalizeLegacyDotBetaVersion } from "./semver.js";
 import type { UpdateInstallKind } from "./update-install-kind.js";
@@ -79,6 +80,10 @@ export function resolveRegistryUpdateChannel(params: {
   configChannel?: UpdateChannel | null;
   currentVersion?: string | null;
 }): UpdateChannel {
+  if (params.currentVersion && isForkVersion(params.currentVersion) && params.configChannel) {
+    // A beta-derived OMW artifact can be explicitly promoted on the Stable channel.
+    return params.configChannel;
+  }
   if (
     params.currentVersion &&
     isBetaTag(params.currentVersion) &&

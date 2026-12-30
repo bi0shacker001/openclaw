@@ -3,6 +3,7 @@ import type {
   UpdateScheduleState,
 } from "../../packages/gateway-protocol/src/index.js";
 import { VERSION } from "../version.js";
+import { FORK_DEV_BRANCH, usesForkFeed } from "./fork-release.js";
 import { DEV_BRANCH } from "./update-channels.js";
 import type { UpdateCheckResult } from "./update-check.js";
 import { resolveDevGitCommits } from "./update-git-metadata.js";
@@ -12,6 +13,7 @@ export async function resolveDevGitUpdate(status: UpdateCheckResult, signal: Abo
   const git = status.git;
   if (
     status.installKind !== "git" ||
+    (usesForkFeed() && !git?.qualifiedVersion) ||
     git?.fetchOk !== true ||
     typeof git.behind !== "number" ||
     git.behind <= 0 ||
@@ -35,7 +37,7 @@ export async function resolveDevGitUpdate(status: UpdateCheckResult, signal: Abo
   };
   const available: UpdateAvailable = {
     currentVersion: VERSION,
-    latestVersion: VERSION,
+    latestVersion: git.qualifiedVersion ?? VERSION,
     channel: "dev",
     currentSha,
     upstreamRef,
@@ -48,5 +50,8 @@ export async function resolveDevGitUpdate(status: UpdateCheckResult, signal: Abo
 }
 
 export function canRunDevGitCampaign(git: NonNullable<UpdateCheckResult["git"]>): boolean {
-  return (git.branch === DEV_BRANCH || git.branch === "HEAD") && git.ahead === 0;
+  return (
+    (git.branch === (usesForkFeed() ? FORK_DEV_BRANCH : DEV_BRANCH) || git.branch === "HEAD") &&
+    git.ahead === 0
+  );
 }

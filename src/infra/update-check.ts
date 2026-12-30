@@ -7,7 +7,8 @@ import { runCommandWithTimeout } from "../process/exec.js";
 import type { OpenClawSchemaVersions } from "../state/openclaw-schema-versions.js";
 import { detectPackageManager } from "./detect-package-manager.js";
 import { isMissingPathError } from "./errno.js";
-import { forkRelease, usesForkFeed } from "./fork-release.js";
+import { readForkDevQualification } from "./fork-dev.js";
+import { FORK_DEV_BRANCH, FORK_GIT_SOURCE, forkRelease, usesForkFeed } from "./fork-release.js";
 import { createGitCommandError, executeGitCommand } from "./git-exec.js";
 import { withGitFetchQuarantine } from "./git-object-store-transport.js";
 import { readInstallOwner, type InstallOwner } from "./install-owner.js";
@@ -60,6 +61,7 @@ type GitUpdateStatus = {
   upstream: string | null;
   upstreamSource?: "tracking" | "receipt";
   upstreamSha?: string | null;
+  qualifiedVersion?: string;
   repositoryUrl?: string;
   commitAtMs?: number | null;
   dirty: boolean | null;
@@ -388,25 +390,41 @@ async function checkGitUpdateStatus(params: {
   if (error) {
     return { ...base, error };
   }
-  const trackingBranch =
-    branch === "HEAD"
+  const forkRuntime = usesForkFeed();
+  const qualification =
+    forkRuntime && params.fetch
+      ? await readForkDevQualification(params.signal).catch(() => null)
+      : null;
+  const forkRemote =
+    forkRuntime && (await readGit("remote", "get-url", "origin")) === FORK_GIT_SOURCE;
+  const trackingBranch = forkRemote
+    ? FORK_DEV_BRANCH
+    : branch === "HEAD"
       ? params.useDetachedDevUpstream || params.gitSourceHint?.upstreamRef
         ? DEV_BRANCH
         : null
       : branch;
-  const fetchTarget = trackingBranch
-    ? await readGitUpdateFetchTarget(
-        readGit,
-        trackingBranch,
-        branch === "HEAD" && Boolean(params.useDetachedDevUpstream),
-        {
-          root,
-          sha,
-          receipt: params.gitSourceHint ?? null,
-          fetchRemote: Boolean(params.fetch),
-        },
-      )
-    : null;
+  const fetchTarget = forkRuntime
+    ? forkRemote && qualification
+      ? {
+          remote: "origin",
+          mergeRef: `refs/heads/${FORK_DEV_BRANCH}`,
+          upstreamSource: "tracking" as const,
+        }
+      : null
+    : trackingBranch
+      ? await readGitUpdateFetchTarget(
+          readGit,
+          trackingBranch,
+          branch === "HEAD" && Boolean(params.useDetachedDevUpstream),
+          {
+            root,
+            sha,
+            receipt: params.gitSourceHint ?? null,
+            fetchRemote: Boolean(params.fetch),
+          },
+        )
+      : null;
 
   const commitAtSeconds = Number.parseInt(commitAtRaw ?? "", 10);
   const commitAtMs = Number.isSafeInteger(commitAtSeconds) ? commitAtSeconds * 1000 : null;
@@ -460,21 +478,35 @@ async function checkGitUpdateStatus(params: {
     }
   }
   const trackingRevision =
-    fetchTarget && trackingBranch
-      ? await resolveGitUpdateTrackingRef(readGit, trackingBranch, fetchTarget)
-      : null;
-  const upstream =
-    fetchTarget?.upstreamSource === "receipt"
-      ? params.gitSourceHint?.upstreamRef?.trim() || null
-      : trackingRevision
-        ? await readGit("rev-parse", "--abbrev-ref", "--symbolic-full-name", trackingRevision)
+    qualification && forkRemote
+      ? qualification.sourceCommit
+      : fetchTarget && trackingBranch
+        ? await resolveGitUpdateTrackingRef(readGit, trackingBranch, fetchTarget)
         : null;
+  const upstream =
+    qualification && forkRemote
+      ? `origin/${FORK_DEV_BRANCH}`
+      : fetchTarget?.upstreamSource === "receipt"
+        ? params.gitSourceHint?.upstreamRef?.trim() || null
+        : trackingRevision
+          ? await readGit("rev-parse", "--abbrev-ref", "--symbolic-full-name", trackingRevision)
+          : null;
   const upstreamRevision = `${trackingRevision}^{commit}`;
   let upstreamCommit =
     (!params.fetch || fetchOk === true) && upstream && sha
       ? await readGit("rev-parse", "--verify", upstreamRevision)
       : null;
-  if (params.fetch && fetchTarget?.remote !== "." && upstreamCommit !== fetchedCommit) {
+  if (forkRuntime) {
+    if (
+      !qualification ||
+      !fetchedCommit ||
+      upstreamCommit !== qualification.sourceCommit ||
+      (await runGit("merge-base", "--is-ancestor", qualification.sourceCommit, fetchedCommit))
+        ?.code !== 0
+    ) {
+      upstreamCommit = null;
+    }
+  } else if (params.fetch && fetchTarget?.remote !== "." && upstreamCommit !== fetchedCommit) {
     upstreamCommit = null;
   }
 
@@ -511,6 +543,9 @@ async function checkGitUpdateStatus(params: {
     upstream,
     ...(fetchTarget ? { upstreamSource: fetchTarget.upstreamSource } : {}),
     upstreamSha: upstreamCommit,
+    ...(qualification && upstreamCommit === qualification.sourceCommit
+      ? { qualifiedVersion: qualification.version }
+      : {}),
     ...(await resolveGitRepositoryMetadata(readGit, fetchTarget)),
     commitAtMs,
     dirty,
@@ -634,8 +669,15 @@ export async function resolveNpmChannelTag(
   const { channel, ...options } = params;
   const channelTag = channelToNpmTag(channel);
   if ((channel === "stable" || channel === "beta") && usesForkFeed()) {
-    const release = await forkRelease(undefined, params.signal);
+    const release = await forkRelease(undefined, params.signal, channel);
     return { tag: channelTag, version: release.version };
+  }
+  if (usesForkFeed()) {
+    if (channel === "dev") {
+      const qualification = await readForkDevQualification(params.signal);
+      return { tag: channelTag, version: qualification.version };
+    }
+    return { tag: channelTag, version: null, error: "Extended Stable is not an OMW fork channel." };
   }
   if (channel === "extended-stable") {
     const resolved = await resolveExtendedStablePackage({
