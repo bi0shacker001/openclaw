@@ -156,6 +156,173 @@ describe("Devices inventory actions", () => {
     },
   );
 
+  describe("managed subordinate Gateway panel", () => {
+    const LIFECYCLE = "gateway.lifecycle.v1";
+    const ADMIN = "gateway.admin.v1";
+    const managed = {
+      nodeId: "managed-node",
+      displayName: "Purrcilla worker",
+      connected: true,
+      paired: true,
+      managedBindingAgentId: "purrcilla",
+      workerHost: { managedAgentId: "purrcilla" },
+      commands: [LIFECYCLE, ADMIN],
+    };
+    const admin = ["operator.admin", "operator.read", "operator.pairing"];
+    const mount = (nodes: Array<Record<string, unknown>>, scopes: string[], invoke?: unknown) => {
+      const request = vi.fn(async (method: string, params?: unknown) =>
+        method === "node.list"
+          ? { nodes }
+          : method === "node.invoke"
+            ? (invoke as (p: unknown) => unknown)(params)
+            : responseFor(method),
+      );
+      const { client } = clientFor(request);
+      const fixture = gatewayFixture(gatewaySnapshot(client, true, ["node.invoke"], scopes));
+      const page = mountPage(fixture, { nodes });
+      return { request, page };
+    };
+    const invokes = (request: ReturnType<typeof vi.fn>) =>
+      request.mock.calls.filter(([method]) => method === "node.invoke");
+
+    it("is hidden for ordinary, offline, mismatched, unadvertised and non-admin callers", async () => {
+      const nodes = [
+        {
+          ...managed,
+          nodeId: "ordinary",
+          displayName: "Ordinary",
+          managedBindingAgentId: undefined,
+        },
+        { ...managed, nodeId: "offline", displayName: "Offline", connected: false },
+        {
+          ...managed,
+          nodeId: "mismatch",
+          displayName: "Mismatch",
+          workerHost: { managedAgentId: "x" },
+        },
+        { ...managed, nodeId: "nocmd", displayName: "No command", commands: [ADMIN] },
+      ];
+      const { request, page } = mount(nodes, admin);
+      await waitForSolid(() => expect(page.container.textContent).toContain("Mismatch"));
+      openDeviceDisclosures(page.container);
+      expect(page.container.textContent).not.toContain(t("devices.managedGateway.title"));
+      expect(invokes(request)).toHaveLength(0);
+
+      const nonAdmin = mount([managed], ["operator.read", "operator.pairing"]);
+      await waitForSolid(() => expect(nonAdmin.page.container.textContent).toContain("Purrcilla"));
+      openDeviceDisclosures(nonAdmin.page.container);
+      expect(nonAdmin.page.container.textContent).not.toContain(t("devices.managedGateway.title"));
+    });
+
+    it("invokes only exact explicit native commands and shows metadata only", async () => {
+      const invoke = (params: unknown) => {
+        const { command, params: inner } = params as {
+          command: string;
+          params: { operation?: string; action?: string };
+        };
+        if (command === LIFECYCLE) {
+          return {
+            ok: true,
+            nodeId: managed.nodeId,
+            command,
+            payload: { state: "started" },
+            payloadJSON: null,
+          };
+        }
+        const payload =
+          inner.operation === "plugins.list"
+            ? {
+                agentId: "purrcilla",
+                operation: "plugins.list",
+                mutationAllowed: true,
+                plugins: [
+                  {
+                    id: "demo",
+                    name: "Demo plugin",
+                    installed: true,
+                    enabled: true,
+                    state: "loaded",
+                    version: "1.0.0",
+                  },
+                ],
+              }
+            : {
+                agentId: "purrcilla",
+                operation: "secrets.store.list",
+                ownerId: "owner-1",
+                entries: [
+                  {
+                    name: "API_KEY",
+                    kind: "secret",
+                    createdAtMs: 1,
+                    updatedAtMs: 2,
+                    value: "LEAK",
+                  },
+                ],
+              };
+        return { ok: true, nodeId: managed.nodeId, command, payload, payloadJSON: null };
+      };
+      const { request, page } = mount([managed], admin, invoke);
+      await waitForSolid(() => expect(page.container.textContent).toContain("Purrcilla"));
+      openDeviceDisclosures(page.container);
+      await waitForSolid(() =>
+        expect(page.container.textContent).toContain(t("devices.managedGateway.title")),
+      );
+      expect(invokes(request)).toHaveLength(0);
+
+      button(page.container, t("devices.managedGateway.status")).click();
+      await waitForSolid(() => expect(page.container.textContent).toContain("State: running"));
+      expect(invokes(request)).toHaveLength(1);
+      expect(invokes(request)[0]![1]).toMatchObject({
+        nodeId: "managed-node",
+        command: LIFECYCLE,
+        params: { agentId: "purrcilla", action: "status" },
+        idempotencyKey: expect.any(String),
+      });
+
+      button(page.container, t("devices.managedGateway.refresh")).click();
+      await waitForSolid(() => expect(page.container.textContent).toContain("API_KEY"));
+      expect(page.container.textContent).toContain("Demo plugin");
+      expect(page.container.textContent).not.toContain("LEAK");
+      expect(
+        invokes(request)
+          .slice(1)
+          .map(([, p]) => p as { command: string; params: unknown }),
+      ).toEqual([
+        expect.objectContaining({
+          command: ADMIN,
+          params: { agentId: "purrcilla", operation: "plugins.list", params: {} },
+        }),
+        expect.objectContaining({
+          command: ADMIN,
+          params: { agentId: "purrcilla", operation: "secrets.store.list", params: {} },
+        }),
+      ]);
+      expect(page.container.querySelector('input[type="password"]')).not.toBeNull();
+    });
+
+    it("ignores a reply naming another node or operation", async () => {
+      const invoke = () => ({
+        ok: true,
+        nodeId: "other-node",
+        command: LIFECYCLE,
+        payload: { state: "started" },
+        payloadJSON: null,
+      });
+      const { page } = mount([managed], admin, invoke);
+      await waitForSolid(() => expect(page.container.textContent).toContain("Purrcilla"));
+      openDeviceDisclosures(page.container);
+      await waitForSolid(() =>
+        expect(page.container.textContent).toContain(t("devices.managedGateway.title")),
+      );
+      button(page.container, t("devices.managedGateway.status")).click();
+      await waitForSolid(() =>
+        expect(page.container.textContent).toContain(t("devices.managedGateway.failed")),
+      );
+      expect(page.container.textContent).not.toContain("State: running");
+    });
+  });
+
   it.each(["success", "failure", "reconnect", "navigation"])(
     "presents a pending approval until %s without changing its owner",
     async (outcome) => {

@@ -7,6 +7,7 @@ import type {
   InventoryRemovalRequest,
 } from "../../lib/nodes/page-operations.ts";
 import type { DevicePolicyRead } from "./devices-policy-reads.ts";
+import type { ManagedGatewayInvokeRequest } from "./managed-gateway-model.ts";
 import type { Machine } from "./ssh-machines.tsx";
 
 export type DevicesRouteData = {
@@ -55,6 +56,8 @@ export type DevicesProps = Omit<
   onNodeReject: (requestId: string) => void;
   onInventoryRemove: (entry: InventoryRemovalRequest) => void;
   onNodeUpdate: (nodeId: string) => void;
+  /** Resolves the verified child payload, or undefined for any refused/stale/failed call. */
+  onManagedGatewayInvoke?: (request: ManagedGatewayInvokeRequest) => Promise<unknown | undefined>;
   onInventoryCleanup: (entries: InventoryRemovalRequest[]) => void;
   onLoadConfig: () => void;
   onLoadExecApprovals: () => void;
