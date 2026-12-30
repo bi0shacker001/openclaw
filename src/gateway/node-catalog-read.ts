@@ -21,8 +21,10 @@ import type { NodeListNode } from "../shared/node-list-types.js";
 import { sshNodeId } from "../shared/ssh-nodes.js";
 import { VERSION } from "../version.js";
 import { resolveSshNodeCommands } from "./node-command-policy.js";
+import { readNodeRoleConversionStatus } from "./server-methods/nodes.role-conversion.js";
 import {
   canRequestNodeUpdate,
+  canRequestNodeRoleConversion,
   collectNodeCatalogRuntimeState,
   readNodeCatalogRevision,
   readNodeUpdateStatus,
@@ -198,6 +200,8 @@ export async function readKnownNodeCatalog(
       const updateStatus = readNodeUpdateStatus(registry, nodeId);
       const versionOrder =
         compareOpenClawVersions(live?.coreVersion ?? live?.version, VERSION) ?? 0;
+      const roleConversionStatus = readNodeRoleConversionStatus(registry, nodeId);
+      const roleConversionSupported = live && canRequestNodeRoleConversion(registry, live);
       const updateOffered =
         live &&
         canRequestNodeUpdate(registry, live) &&
@@ -279,6 +283,8 @@ export async function readKnownNodeCatalog(
         ...(live && workerBundle ? { workerBundle } : {}),
         ...(issues?.length ? { issues } : {}),
         ...(updateOffered ? { updateSupported: true as const } : {}),
+        ...(roleConversionSupported ? { roleConversionSupported: true as const } : {}),
+        ...(roleConversionStatus ? { roleConversionStatus } : {}),
         ...(updateStatus ? { updateStatus } : {}),
         nodePluginTools: live?.nodePluginTools,
         pathEnv: live?.pathEnv,

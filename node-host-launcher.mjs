@@ -19,6 +19,7 @@ import { Socket } from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { resolveOpenClawCliInvocation } from "./cli-invocation.mjs";
+import { applyManagedNodeRole, assertLocalNodeRole, readLocalNodeRole, commitLocalNodeRole } from "./node-host-role.mjs";
 
 const CHILD_ARGUMENT = "--openclaw-node-host-child";
 const MANAGED_CHILD_ARGUMENT = "--openclaw-node-host-managed-child";
@@ -526,7 +527,10 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
   }
   let restartArgs = process.argv.slice(2);
   let childExecArgv = process.execArgv;
-  let childEnv = process.env;
+  const savedRole = readLocalNodeRole(runtimeDirectory);
+  let childEnv = savedRole ? applyManagedNodeRole(process.env, savedRole) : { ...process.env };
+  let pendingRole;
+  let requestedRole;
   let pending;
   let lastAcceptedRestartAt;
   let releaseActivation;
@@ -581,6 +585,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
           releaseActivation = undefined;
         }
       }
+      const roleCandidate = pendingRole;
       const selected = candidate ?? active;
       // Existing installed runtimes retain their Node IPC protocol. The selected
       // package explicitly advertises byte-pipe support, so mixed-version updates work.
@@ -604,18 +609,22 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
           args: [...childArguments, ...restartArgs],
         });
         child = spawn(childInvocation.command, childInvocation.args, {
-          env: childEnv,
+          env: {
+            ...(roleCandidate ? applyManagedNodeRole(childEnv, roleCandidate.role) : childEnv),
+            OPENCLAW_NODE_ROLE_CONVERSION_V1: "1",
+          },
           stdio: ["inherit", "inherit", "inherit", pipeTransport ? "pipe" : "ipc"],
         });
         const messages = pipeTransport ? new LauncherMessageChannel(child.stdio[3]) : child;
         // EOF drains the stream independently of process exit. Sending a signal
         // on EOF can race a successful exit and replace its status with SIGTERM.
-        if (candidate) {
+        if (candidate || roleCandidate) {
           readyTimer = setTimeout(() => {
             candidateFailed = true;
-            if (requestedUpdate) {
+            if (requestedUpdate && candidate) {
               requestedUpdate.error = `OpenClaw ${candidate.manifest.version} did not reconnect within five minutes, so the previous version was restored.`;
             }
+            if (requestedRole && roleCandidate) requestedRole.error = "Converted node did not reconnect; previous mode restored.";
             process.stderr.write(
               "openclaw: updated node did not reconnect within five minutes; restoring the previous runtime.\n",
             );
@@ -669,6 +678,23 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
             !stoppingSignal
           ) {
             clearTimeout(readyTimer);
+            if (roleCandidate) {
+              try {
+                // Only the existing authenticated node connection's ready notification commits.
+                commitLocalNodeRole(runtimeDirectory, roleCandidate.role);
+                childEnv = applyManagedNodeRole(childEnv, roleCandidate.role);
+                pendingRole = undefined;
+                releaseActivation?.();
+                releaseActivation = undefined;
+              } catch (error) {
+                candidateFailed = true;
+                if (requestedRole) requestedRole.error = "Converted node role could not be persisted; previous mode restored.";
+                child.kill("SIGTERM");
+                readyKillTimer = setTimeout(() => child.kill("SIGKILL"), 30_000);
+                readyKillTimer.unref();
+                return;
+              }
+            }
             if (candidate) {
               try {
                 activateRuntime(currentPath, candidate.runtimeRoot);
@@ -694,6 +720,29 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
               messages.send({ type: "openclaw.node.update-outcome", ...requestedUpdate }, () => {});
               requestedUpdate = undefined;
             }
+            if (requestedRole) {
+              messages.send({ type: "openclaw.node.role-outcome", ...requestedRole }, () => {});
+              requestedRole = undefined;
+            }
+            return;
+          }
+          if (message.type === "openclaw.node.role") {
+            let claimed;
+            try {
+              if (!ready || candidate || pending || pendingRole || stoppingSignal) throw new Error("Node is not ready for role conversion");
+              if (typeof message.requestId !== "string" || !/^[a-f0-9-]{36}$/u.test(message.requestId)) throw new Error("Invalid node role request ID");
+              const role = assertLocalNodeRole(message.role);
+              const currentMode = childEnv.OPENCLAW_PERSONA_WORKER_TYPE === "managed" ? "managed" : "ordinary";
+              if (role.mode === currentMode) throw new Error("Node role has changed; re-read it before conversion");
+              claimed = claimActivation(runtimeDirectory);
+              pendingRole = { role };
+              requestedRole = { requestId: message.requestId, mode: role.mode, agentId: role.agentId };
+              releaseActivation = claimed;
+              messages.send({ type: "openclaw.node.role-result", ok: true }, () => {});
+            } catch (error) {
+              claimed?.();
+              messages.send({ type: "openclaw.node.role-result", ok: false, error: error.message }, () => {});
+            }
             return;
           }
           if (message.type !== "openclaw.node.restart") {
@@ -702,7 +751,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
           let claimed;
           try {
             // An installed runtime may update before it connects: the Gateway can refuse its protocol.
-            if ((candidate && !ready) || pending || stoppingSignal) {
+            if ((candidate && !ready) || pending || pendingRole || stoppingSignal) {
               throw new Error("The node launcher is not ready for an update restart.");
             }
             if (typeof message.runtimeRoot !== "string" || typeof message.version !== "string") {
@@ -753,6 +802,21 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
       if (bootstrap && result.code === 0 && !result.signal) {
         childExecArgv = bootstrap.execArgv;
         childEnv = bootstrap.env;
+        continue;
+      }
+      if (roleCandidate && !ready) {
+        if (requestedRole) requestedRole.error ??= "Converted node failed to reconnect; previous mode restored.";
+        pendingRole = undefined;
+        releaseActivation?.();
+        releaseActivation = undefined;
+        continue;
+      }
+      if (pendingRole && result.code === 0 && !result.signal) continue;
+      if (pendingRole) {
+        if (requestedRole) requestedRole.error = "Node did not stop cleanly; previous mode restored.";
+        pendingRole = undefined;
+        releaseActivation?.();
+        releaseActivation = undefined;
         continue;
       }
       if (candidate && !ready) {

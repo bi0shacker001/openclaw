@@ -15,6 +15,7 @@ import {
   NODE_SYSTEM_RUN_PTY_CAPABILITY,
   NODE_TERMINAL_UPLOAD_COMMAND,
   NODE_UPDATE_COMMAND,
+  NODE_ROLE_CONVERT_COMMAND,
 } from "../infra/node-commands.js";
 import { NODE_DESKTOP_STREAM_COMMAND } from "../shared/node-desktop-stream.js";
 import type { listRegisteredNodeHostCapsAndCommands } from "./plugin-node-host.js";
@@ -47,6 +48,7 @@ export function buildNodeHostManifest(params: {
   desktopStreamingEnabled: boolean;
   ephemeral: boolean;
   selfUpdate: boolean;
+  roleConversion?: boolean;
   managedGatewayControl?: boolean;
   pathEnv: string;
 }) {
@@ -75,6 +77,7 @@ export function buildNodeHostManifest(params: {
     ...new Set([
       ...builtins.flatMap(([, ids]) => ids),
       ...(params.selfUpdate ? [NODE_UPDATE_COMMAND] : []),
+      ...(params.roleConversion ? [NODE_ROLE_CONVERT_COMMAND] : []),
       ...(params.managedGatewayControl
         ? [
             NODE_MANAGED_GATEWAY_CONTROL_COMMAND,

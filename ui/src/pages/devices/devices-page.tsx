@@ -673,6 +673,24 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
     ).presented;
   }
 
+  function requestNodeRoleConversion(request: import("./node-role-conversion.ts").NodeRoleRequest) {
+    const state=dataState;
+    const client=state.client;
+    const node=state.nodes.find(entry=>entry.nodeId===request.nodeId);
+    if(!canAdmin||!canManagePairing||!gatewayBinding.connected||!client||!node?.connected||
+      !node.roleConversionSupported||node.roleConversionStatus?.phase==="restarting"||updatingNodeState===state)return;
+    updatingNodeState=state;
+    void inventoryActions.run(()=>runPageTask(async current=>{
+      try {
+        current.devicesError=null;
+        await client.request("node.role.convert",request);
+        if(dataState===current&&current.client===client) await loadNodes(current,{quiet:true});
+      } finally {
+        if(updatingNodeState===current)updatingNodeState=undefined;
+      }
+    })).presented;
+  }
+
   /** Never retries; returns the verified child payload or undefined (stale/refused/failed). */
   async function invokeManagedGateway(
     request: ManagedGatewayInvokeRequest,
@@ -846,6 +864,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       onNodeReject: (requestId) => void dialogs.confirmPairingReject("node", requestId),
       onInventoryRemove: (entry) => void dialogs.confirmInventoryRemoval({ kind: "entry", entry }),
       onNodeUpdate: requestNodeUpdate,
+      onNodeRoleConvert: requestNodeRoleConversion,
       onManagedGatewayInvoke: invokeManagedGateway,
       onManagedTerminalOpen: openManagedTerminal,
       onInventoryCleanup: (entries) => {

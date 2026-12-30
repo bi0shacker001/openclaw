@@ -28,6 +28,7 @@ import {
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
   NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
   NODE_UPDATE_COMMAND,
+  NODE_ROLE_CONVERT_COMMAND,
 } from "../infra/node-commands.js";
 import { logInfo } from "../logger.js";
 import { redactRegisteredSecretValues } from "../logging/secret-redaction-registry.js";
@@ -61,6 +62,9 @@ import {
 import type { NodeInvokeRequestPayload } from "./invoke-types.js";
 import {
   isNodeHostLauncherChild,
+  supportsNodeHostLauncherRoleConversion,
+  requestNodeHostLauncherRoleConversion,
+  onNodeHostLauncherRoleOutcome,
   notifyNodeHostLauncherReady,
   onNodeHostLauncherUpdateOutcome,
   setNodeHostLauncherRestartArguments,
@@ -83,6 +87,11 @@ import {
   sameNodeHostOpenClawIdScope,
 } from "./openclaw-id-target.js";
 import { readPersonaWorker } from "./persona-worker.js";
+import { readLocalNodeRole } from "../../node-host-role.mjs";
+import { resolveStateDir } from "../config/state-dir.js";
+import path from "node:path";
+import { prepareManagedNodeConversion, parseManagedNodeConversionRequest } from "./managed-node-conversion.js";
+import { resolveDefaultAgentId, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
 
@@ -353,13 +362,16 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       env: process.env,
       enableAgentRuns: true,
       receivesLocalMcpPolicy: true,
-      forceWorkerRuns: opts.forceWorkerRuns,
+      forceWorkerRuns: opts.forceWorkerRuns || readPersonaWorker()?.workerType === "managed",
       ephemeral: opts.ephemeral,
       installedAppsSharingEnabled: config.installedAppsSharing,
       desktopSharingEnabled: opts.desktopSharingEnabled,
       commands: config.commands,
       managedGatewayControl: managedGateway !== undefined,
     }));
+  if (readPersonaWorker()?.workerType === "managed" && !preparedRuntime.workerHostingEnabled) {
+    throw new Error("Managed node workspace could not be admitted; role conversion cannot complete.");
+  }
   let isolatedDesktopWarningShown = false;
   const warnAboutIsolatedDesktop = (manifest: typeof preparedRuntime.manifest) => {
     if (
@@ -522,6 +534,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         preparedRuntime.manifest.commands.includes(NODE_UPDATE_COMMAND)
       ) {
         void requestUpdate(payload);
+        return;
+      }
+      if (payload?.command === NODE_ROLE_CONVERT_COMMAND) {
+        void requestRoleConversion(payload);
         return;
       }
       if (payload?.command === NODE_MANAGED_GATEWAY_CONTROL_COMMAND) {
@@ -840,6 +856,33 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     }
   }
 
+  let roleConversionInProgress = false;
+  async function requestRoleConversion(frame: NodeInvokeRequestPayload): Promise<void> {
+    const responder = createNodeInvokeResponder(client, frame);
+    if (stopping || roleConversionInProgress || !supportsNodeHostLauncherRoleConversion() ||
+        !preparedRuntime.manifest.commands.includes(NODE_ROLE_CONVERT_COMMAND)) {
+      await responder.error("UNAVAILABLE", "This device does not have a conversion-capable active node service.");
+      return;
+    }
+    roleConversionInProgress = true;
+    try {
+      const request = parseManagedNodeConversionRequest(safeParseJsonRecord(frame.paramsJSON ?? ""));
+      const role = prepareManagedNodeConversion(request, {
+        env: process.env,
+        localWorkspacePath: resolveAgentWorkspaceDir(cfg, resolveDefaultAgentId(cfg)),
+        previousLocalRole: readLocalNodeRole(path.join(resolveStateDir(process.env),"node-runtime")),
+      });
+      await requestNodeHostLauncherRoleConversion({requestId: request.requestId, role});
+      // Acknowledgment means accepted, never converted. The supervisor commits only after
+      // the new child's authenticated hello and sends node.role.status on that connection.
+      try { await responder.json({ requestId: request.requestId, phase: "restarting" }); }
+      finally { void finish(0); }
+    } catch (error) {
+      roleConversionInProgress = false;
+      await responder.error("UNAVAILABLE", formatErrorMessage(error));
+    }
+  }
+
   async function requestUpdate(frame: NodeInvokeRequestPayload): Promise<void> {
     const responder = createNodeInvokeResponder(client, frame);
     const payload = safeParseJsonRecord(frame.paramsJSON ?? "");
@@ -887,6 +930,13 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     autoUpdater?.wake();
   }
 
+  if (supportsNodeHostLauncherRoleConversion()) {
+    onNodeHostLauncherRoleOutcome((outcome) => {
+      void client.request("node.event", buildNodeEventParams("node.role.status", outcome)).catch((error: unknown) => {
+        writeStderrLine(`node host role outcome failed: ${formatErrorMessage(error)}`);
+      });
+    });
+  }
   if (canAutoUpdate()) {
     onNodeHostLauncherUpdateOutcome(({ requestId, version, error }) => {
       void startAutoUpdate().then(

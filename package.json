@@ -71,6 +71,7 @@
     "runtime-process-scripts.generated.mjs",
     "runtime-process-scripts.generated.d.mts",
     "node-host-launcher.mjs",
+    "node-host-role.mjs",
     "node-compile-cache.mjs",
     "gateway-prewarm.mjs",
     "openclaw.mjs",
