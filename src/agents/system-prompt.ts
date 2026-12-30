@@ -19,6 +19,7 @@ import { CHANNEL_IDS } from "../channels/ids.js";
 import type { SubagentDelegationMode } from "../config/types.agent-defaults.js";
 import type { MemoryCitationsMode } from "../config/types.memory.js";
 import { LruCache } from "../infra/lru-cache.js";
+import { getParentManagedGatewaySharedRoot } from "../infra/managed-gateway-mode.js";
 import { isOpenClawMainPromptSurface } from "../plugins/agent-prompt-surface-kind.js";
 import {
   buildMemoryPromptSection,
@@ -380,6 +381,18 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         `Agent workspace: ${sanitizedWorkspaceDir} (AGENTS.md/SOUL.md, other agent instructions, MEMORY.md/memory only; use absolute paths).`,
       ]
     : ["## Workspace", `Working directory: ${displayWorkspaceDir}`];
+  const sharedRoot =
+    !sandboxedRuntime &&
+    !params.workerPlacement &&
+    params.fsWorkspaceOnly !== true &&
+    (hasExec || ["read", "write", "edit"].some((tool) => availableTools.has(tool)))
+      ? getParentManagedGatewaySharedRoot()
+      : undefined;
+  if (sharedRoot) {
+    directorySection.push(
+      `Shared workspace directory: ${sanitizeForPromptLiteral(sharedRoot)}. This is separate from the private working directory; use absolute paths and respect the existing file-tool policy.`,
+    );
+  }
   const careSection = buildCareSection({
     controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
     messagingAvailable:

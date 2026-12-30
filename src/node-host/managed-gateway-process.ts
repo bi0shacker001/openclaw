@@ -101,16 +101,28 @@ export function resolveManagedGatewayLaunch(
       `${MANAGED_GATEWAY_PROFILE_ENV} must differ from the node's own profile, state and config`,
     );
   }
-  const sharedRoot = resolveManagedGatewaySharedRoot({
-    env,
+  // The profile can override or explicitly clear a legacy service setting. The
+  // resolved directory is validated before launching the child, not before the
+  // node can connect and let its owner repair an unavailable setting.
+  const sharedRoot = env[MANAGED_GATEWAY_SHARED_ROOT_ENV];
+  return { profile: raw, ...(sharedRoot ? { sharedRoot } : {}) };
+}
+
+export function validateManagedGatewaySharedRoot(
+  launch: ManagedGatewayLaunch,
+  env: NodeJS.ProcessEnv = process.env,
+  homedir: () => string = os.homedir,
+): string | undefined {
+  if (launch.sharedRoot === undefined) return undefined;
+  return resolveManagedGatewaySharedRoot({
+    env: { [MANAGED_GATEWAY_SHARED_ROOT_ENV]: launch.sharedRoot },
     privatePaths: [
       resolveRequiredHomeDir(env, homedir),
       resolveStateDir(env, homedir),
-      profileState,
+      resolveProfileStateDir(launch.profile, env, homedir),
       ...(env.OPENCLAW_PERSONA_WORKSPACE ? [env.OPENCLAW_PERSONA_WORKSPACE] : []),
     ],
   });
-  return { profile: raw, ...(sharedRoot ? { sharedRoot } : {}) };
 }
 
 export function buildManagedGatewayEnv(
@@ -157,6 +169,7 @@ export async function startManagedGatewayProcess(params: {
   stopTimeoutMs?: number;
   resolveInvocation?: typeof resolveCurrentOpenClawCliInvocation;
 }): Promise<ManagedGatewayProcess> {
+  validateManagedGatewaySharedRoot(params.launch, params.env);
   const invocation = (params.resolveInvocation ?? resolveCurrentOpenClawCliInvocation)([
     ...MANAGED_GATEWAY_RUN_ARGS,
   ]);
