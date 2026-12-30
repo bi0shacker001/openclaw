@@ -411,6 +411,113 @@ describe("device.pair.setupCode", () => {
   });
 
   it.each([
+    { version: "2026.12.24-beta.3.omw.42", channel: "beta", prerelease: true },
+    { version: "2026.12.24-omw.34", channel: "stable", prerelease: false },
+  ] as const)(
+    "uses the exact qualified fork $channel package for computer join",
+    async ({ version, channel, prerelease }) => {
+      mocks.version = version;
+      mocks.resolvePairingSetupFromConfig.mockResolvedValue(okResolution);
+      mocks.encodePairingSetupCode.mockReturnValue("SETUP");
+      vi.spyOn(devicePairingJoinCode, "registerDevicePairingJoinCode").mockResolvedValue(
+        "a".repeat(22),
+      );
+      const url = `https://github.com/bi0shacker001/openclaw/releases/download/v${version}/openclaw.tgz`;
+      mockHttp.intercept({
+        url: `https://api.github.com/repos/bi0shacker001/openclaw/releases/tags/v${version}`,
+        reply: {
+          json: {
+            tag_name: `v${version}`,
+            draft: false,
+            prerelease,
+            assets: [
+              {
+                name: "openclaw.tgz",
+                browser_download_url: url,
+                digest: `sha256:${"a".repeat(64)}`,
+              },
+            ],
+          },
+        },
+      });
+      const respond = await runSetupCode(
+        { joinUrl: true, includeQr: false },
+        { update: { channel } },
+      );
+      const joinUrl = `https://gw.example:8443/j/${"a".repeat(22)}`;
+      expect(respond.mock.calls[0]?.[1]).toMatchObject({
+        command: `npx -y ${url} connect ${joinUrl} --service --session-host`,
+        serviceCommand: `npx -y ${url} connect ${joinUrl} --service`,
+        installedCommand: `openclaw connect ${joinUrl} --service --session-host`,
+      });
+    },
+  );
+
+  it("keeps computer joins available with an exact installed fork when the package lookup fails", async () => {
+    mocks.version = "2026.12.24-beta.3.omw.42";
+    mocks.resolvePairingSetupFromConfig.mockResolvedValue(okResolution);
+    mocks.encodePairingSetupCode.mockReturnValue("SETUP");
+    vi.spyOn(devicePairingJoinCode, "registerDevicePairingJoinCode").mockResolvedValue(
+      "a".repeat(22),
+    );
+    mockHttp.intercept({
+      url: `https://api.github.com/repos/bi0shacker001/openclaw/releases/tags/v${mocks.version}`,
+      reply: { status: 404, json: {} },
+    });
+    const respond = await runSetupCode(
+      { joinUrl: true, includeQr: false },
+      { update: { channel: "beta" } },
+    );
+    const joinUrl = `https://gw.example:8443/j/${"a".repeat(22)}`;
+    expect(respond.mock.calls[0]?.[1]).toMatchObject({
+      command: `openclaw connect ${joinUrl} --service --session-host`,
+      versionNote: expect.stringContaining("no stock npm fallback"),
+    });
+  });
+
+  it("uses only the qualified immutable Dev source prerequisite instead of a stock fresh-install command", async () => {
+    mocks.version = "2026.12.24-beta.3.omw.42";
+    mocks.resolvePairingSetupFromConfig.mockResolvedValue(okResolution);
+    mocks.encodePairingSetupCode.mockReturnValue("SETUP");
+    vi.spyOn(devicePairingJoinCode, "registerDevicePairingJoinCode").mockResolvedValue(
+      "a".repeat(22),
+    );
+    const metadata = "a".repeat(40);
+    const source = "b".repeat(40);
+    mockHttp.intercept({
+      url: "https://api.github.com/repos/bi0shacker001/openclaw/git/ref/heads/omw/dev-qualified",
+      reply: {
+        json: { ref: "refs/heads/omw/dev-qualified", object: { type: "commit", sha: metadata } },
+      },
+    });
+    mockHttp.intercept({
+      url: `https://api.github.com/repos/bi0shacker001/openclaw/git/commits/${metadata}`,
+      reply: {
+        json: {
+          sha: metadata,
+          message: JSON.stringify({
+            sourceCommit: source,
+            sourceVersion: "2026.12.24-beta.3",
+            version: mocks.version,
+            runNumber: 42,
+            workflowRunId: 123,
+            archiveSha256: "c".repeat(64),
+          }),
+        },
+      },
+    });
+    const respond = await runSetupCode(
+      { joinUrl: true, includeQr: false },
+      { update: { channel: "dev" } },
+    );
+    const joinUrl = `https://gw.example:8443/j/${"a".repeat(22)}`;
+    expect(respond.mock.calls[0]?.[1]).toMatchObject({
+      command: `openclaw connect ${joinUrl} --service --session-host`,
+      versionNote: expect.stringContaining(`${source} (${mocks.version})`),
+    });
+  });
+
+  it.each([
     {
       name: "published release",
       kind: "package",
