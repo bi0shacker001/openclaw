@@ -7,6 +7,7 @@ import {
   closeSync,
   readFileSync,
   realpathSync,
+  linkSync,
   renameSync,
   statSync,
   unlinkSync,
@@ -129,4 +130,66 @@ export function commitLocalNodeRole(runtimeDirectory, role) {
       if (e.code !== "ENOENT") throw e;
     }
   }
+}
+
+const PENDING_SELECTOR = "role.pending.json";
+export function readPendingLocalNodeRole(runtimeDirectory) {
+  const filename = join(runtimeDirectory, PENDING_SELECTOR);
+  let info;
+  try {
+    info = lstatSync(filename);
+  } catch (error) {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  }
+  if (
+    !info.isFile() ||
+    info.uid !== process.getuid?.() ||
+    (info.mode & 0o777) !== 0o600 ||
+    info.size > 16384
+  )
+    throw new Error("Invalid pending node role selector");
+  const pending = JSON.parse(readFileSync(filename, "utf8"));
+  if (
+    !pending ||
+    typeof pending.requestId !== "string" ||
+    !/^[a-f0-9-]{36}$/u.test(pending.requestId) ||
+    !["ordinary", "managed"].includes(pending.expectedMode)
+  )
+    throw new Error("Invalid pending node role conversion");
+  return {
+    requestId: pending.requestId,
+    expectedMode: pending.expectedMode,
+    role: assertLocalNodeRole(pending.role),
+  };
+}
+export function stagePendingLocalNodeRole(runtimeDirectory, pending) {
+  assertLocalNodeRole(pending.role);
+  if (
+    !/^[a-f0-9-]{36}$/u.test(pending.requestId) ||
+    !["ordinary", "managed"].includes(pending.expectedMode)
+  )
+    throw new Error("Invalid pending node role request");
+  mkdirSync(runtimeDirectory, { recursive: true, mode: 0o700 });
+  const filename = join(runtimeDirectory, PENDING_SELECTOR);
+  const temporary = join(runtimeDirectory, `.role-pending-${randomUUID()}.tmp`);
+  try {
+    writeFileSync(temporary, JSON.stringify(pending) + "\n", {
+      flag: "wx",
+      mode: 0o600,
+      flush: true,
+    });
+    linkSync(temporary, filename);
+  } finally {
+    try {
+      unlinkSync(temporary);
+    } catch (e) {
+      if (e.code !== "ENOENT") throw e;
+    }
+  }
+}
+export function clearPendingLocalNodeRole(runtimeDirectory, requestId) {
+  const pending = readPendingLocalNodeRole(runtimeDirectory);
+  if (!pending || pending.requestId !== requestId) return;
+  unlinkSync(join(runtimeDirectory, PENDING_SELECTOR));
 }

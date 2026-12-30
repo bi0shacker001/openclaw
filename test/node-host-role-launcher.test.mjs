@@ -152,3 +152,69 @@ test(
     }
   },
 );
+test(
+  "native service refresh stages role in old child state and new launcher qualifies it",
+  { skip: !runnable },
+  () => {
+    const f = fixture();
+    try {
+      mkdirSync(join(f.state, "node-runtime"));
+      const pending = join(f.state, "node-runtime", "role.pending.json");
+      writeFileSync(f.attempt, "old child staged");
+      writeFileSync(
+        pending,
+        JSON.stringify({
+          requestId,
+          expectedMode: "ordinary",
+          role: {
+            mode: "managed",
+            user: userInfo().username,
+            workspacePath: f.workspace,
+            agentId: "fixture",
+          },
+        }),
+        { mode: 0o600 },
+      );
+      const result = f.run();
+      assert.equal(result.mode, "managed");
+      assert.equal(result.role, "managed");
+      assert.equal(JSON.parse(readFileSync(f.selector, "utf8")).mode, "managed");
+      assert(!existsSync(pending));
+    } finally {
+      rmSync(f.root, { recursive: true, force: true });
+    }
+  },
+);
+test(
+  "failed supervisor refresh role candidate rolls back without committing selector",
+  { skip: !runnable },
+  () => {
+    const f = fixture();
+    try {
+      mkdirSync(join(f.state, "node-runtime"));
+      const pending = join(f.state, "node-runtime", "role.pending.json");
+      writeFileSync(f.attempt, "old child staged");
+      writeFileSync(
+        pending,
+        JSON.stringify({
+          requestId,
+          expectedMode: "ordinary",
+          role: {
+            mode: "managed",
+            user: userInfo().username,
+            workspacePath: f.workspace,
+            agentId: "fixture",
+          },
+        }),
+        { mode: 0o600 },
+      );
+      const result = f.run({ FIXTURE_FAIL: "yes" });
+      assert.equal(result.mode, "ordinary");
+      assert.match(result.error, /failed to reconnect/);
+      assert(!existsSync(pending));
+      assert(!existsSync(f.selector));
+    } finally {
+      rmSync(f.root, { recursive: true, force: true });
+    }
+  },
+);
