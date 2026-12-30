@@ -1,11 +1,13 @@
 import os from "node:os";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readCapabilityConsentErrorDetails } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { resolveProfileStateDir } from "../cli/profile-utils.js";
 import { createConfigIO } from "../config/io.factory.js";
 import { resolveConfigPath, resolveGatewayPort } from "../config/paths.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { ManagedGatewayPluginConsentRequired } from "./managed-gateway-admin.js";
 import { buildManagedGatewayEnv, type ManagedGatewayLaunch } from "./managed-gateway-process.js";
 
 export const MANAGED_GATEWAY_SESSIONS_LIMIT = 100;
@@ -182,6 +184,25 @@ export async function callManagedGatewayLocalRpc(params: {
   );
   signal.throwIfAborted();
   if (result.code !== 0 || result.outputLimitExceeded || result.stdoutTruncatedBytes) {
+    if (
+      params.method === "plugins.install" &&
+      !result.outputLimitExceeded &&
+      !result.stdoutTruncatedBytes
+    ) {
+      let body: unknown;
+      try {
+        body = JSON.parse(result.stdout);
+      } catch {}
+      if (
+        isRecord(body) &&
+        body.ok === false &&
+        isRecord(body.error) &&
+        body.error.code === "INVALID_REQUEST"
+      ) {
+        const details = readCapabilityConsentErrorDetails(body.error.details);
+        if (details) throw new ManagedGatewayPluginConsentRequired(details);
+      }
+    }
     throw new Error("Managed Gateway local RPC failed");
   }
   return JSON.parse(result.stdout) as unknown;

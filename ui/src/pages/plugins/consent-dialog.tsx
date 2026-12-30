@@ -32,7 +32,11 @@ registerEnglishCatalog(registerPluginManagementEnglish);
 
 registerEnglishCatalog(registerPluginConsentEnglish);
 
-type PluginConsentIntent = { kind: "enable"; pluginId: string; rowKey: string };
+type PluginConsentIntent<Kind extends "enable" | "update" = "enable"> = {
+  kind: Kind;
+  pluginId: string;
+  rowKey: string;
+};
 
 type PluginConsentFallback = {
   name: string;
@@ -40,8 +44,8 @@ type PluginConsentFallback = {
   official?: boolean;
 };
 
-export type PluginConsentState = {
-  intent: PluginConsentIntent;
+export type PluginConsentState<Kind extends "enable" | "update" = "enable"> = {
+  intent: PluginConsentIntent<Kind>;
   pluginId: string;
   fallback: PluginConsentFallback;
   details?: CapabilityConsentErrorDetails;
@@ -51,7 +55,7 @@ export type PluginConsentInspectionRead = { result: Promise<string | null> };
 
 type PluginConsentDialogProps = {
   registerIcon?: (readId: () => string) => () => void;
-  consent: PluginConsentState;
+  consent: PluginConsentState<"enable" | "update">;
   inspection: PluginsInspectResult | null;
   inspectionRead: PluginConsentInspectionRead | null;
   loading: boolean;
@@ -355,7 +359,11 @@ export function renderPluginConsentDialog(props: PluginConsentDialogProps): JSX.
     return [...new Set(parts.filter(Boolean))].join(" · ");
   };
   const action = () =>
-    props.busy ? t("pluginsPage.working") : t("pluginConsent.enableNamed", { name: name() });
+    props.busy
+      ? t("pluginsPage.working")
+      : consent().intent.kind === "update"
+        ? t("pluginsPage.update")
+        : t("pluginConsent.enableNamed", { name: name() });
   const confirmUnavailable = () =>
     !props.canMutate || props.busy || props.loading || Boolean(props.error) || !inspection();
   const confirm = (

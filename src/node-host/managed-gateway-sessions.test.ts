@@ -8,6 +8,7 @@ import {
   isAdminOnlyNodeInvokeCommand,
   NODE_MANAGED_GATEWAY_SESSIONS_LIST_COMMAND,
 } from "../infra/node-commands.js";
+import { ManagedGatewayPluginConsentRequired } from "./managed-gateway-admin.js";
 import {
   buildManagedGatewaySessionsParams,
   callManagedGatewayLocalRpc,
@@ -211,6 +212,43 @@ describe("managed Gateway session discovery", () => {
       expect(options).toMatchObject({
         input: JSON.stringify({ key: "fixture", value: "synthetic-secret" }),
       });
+    });
+
+    it("preserves only a validated native plugin install refusal, never arbitrary error text", async () => {
+      const details = {
+        capabilityConsentCode: "PLUGIN_CAPABILITY_CONSENT_REQUIRED",
+        pluginId: "fixture",
+        reviewToken: "a".repeat(64),
+      };
+      const failed = fakeCommand(
+        JSON.stringify({
+          ok: false,
+          error: { code: "INVALID_REQUEST", message: "private synthetic error", details },
+        }),
+        1,
+      );
+      await expect(
+        callManagedGatewayLocalRpc({
+          ...base,
+          method: "plugins.install",
+          rpcParams: {},
+          signal: new AbortController().signal,
+          runCommand: failed,
+        }),
+      ).rejects.toMatchObject({
+        name: "Error",
+        details,
+        message: "Native plugin update requires capability review.",
+      });
+      await expect(
+        callManagedGatewayLocalRpc({
+          ...base,
+          method: "secrets.store.set",
+          rpcParams: {},
+          signal: new AbortController().signal,
+          runCommand: failed,
+        }),
+      ).rejects.not.toBeInstanceOf(ManagedGatewayPluginConsentRequired);
     });
 
     it("fails on nonzero exit, bad rows and an already-aborted signal without spawning", async () => {

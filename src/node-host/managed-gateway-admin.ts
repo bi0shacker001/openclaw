@@ -1,6 +1,7 @@
 import { normalizeAgentIdSelectorStrict } from "@openclaw/normalization-core/agent-id";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
+import type { CapabilityConsentErrorDetails } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import {
   validatePluginsSetEnabledParams,
   validateSecretsStoreDeleteParams,
@@ -10,6 +11,8 @@ import {
 } from "../../packages/gateway-protocol/src/index.js";
 import {
   PluginsInstallResultSchema,
+  PluginsInspectResultSchema,
+  type PluginsInspectResult,
   PluginsListResultSchema,
   PluginsSetEnabledResultSchema,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
@@ -25,7 +28,10 @@ export const MANAGED_GATEWAY_ADMIN_OPERATIONS = [
 ] as const;
 export type ManagedGatewayAdminOperation = (typeof MANAGED_GATEWAY_ADMIN_OPERATIONS)[number];
 export type ManagedGatewayAdminRunner = (
-  method: Exclude<ManagedGatewayAdminOperation, "plugins.update"> | "plugins.install",
+  method:
+    | Exclude<ManagedGatewayAdminOperation, "plugins.update">
+    | "plugins.install"
+    | "plugins.inspect",
   params: unknown,
   signal?: AbortSignal,
 ) => Promise<unknown>;
@@ -38,6 +44,18 @@ export class ManagedGatewayAdminError extends Error {
     super(message);
   }
 }
+
+/** Only an exact native plugins.install capability refusal may cross this typed boundary. */
+export class ManagedGatewayPluginConsentRequired extends Error {
+  constructor(readonly details: CapabilityConsentErrorDetails) {
+    super("Native plugin update requires capability review.");
+  }
+}
+
+export type ManagedGatewayPluginReview = {
+  details: CapabilityConsentErrorDetails;
+  inspection: PluginsInspectResult;
+};
 
 function invalid(): never {
   throw new ManagedGatewayAdminError(
@@ -76,13 +94,33 @@ export function parseManagedGatewayAdminRequest(value: unknown) {
       } as const;
     case "plugins.update":
       if (
-        Object.keys(params).length !== 1 ||
+        Object.keys(params).some(
+          (key) => key !== "pluginId" && key !== "acknowledgeCapabilities",
+        ) ||
         typeof params.pluginId !== "string" ||
         !params.pluginId.trim()
       ) {
         invalid();
       }
-      return { agentId, operation, params: { pluginId: params.pluginId } } as const;
+      const acknowledgment = params.acknowledgeCapabilities;
+      if (
+        acknowledgment !== undefined &&
+        (!isRecord(acknowledgment) ||
+          Object.keys(acknowledgment).length !== 1 ||
+          typeof acknowledgment.reviewToken !== "string" ||
+          !/^[a-f0-9]{64}$/u.test(acknowledgment.reviewToken))
+      )
+        invalid();
+      return {
+        agentId,
+        operation,
+        params: {
+          pluginId: params.pluginId,
+          ...(acknowledgment
+            ? { acknowledgeCapabilities: { reviewToken: acknowledgment.reviewToken as string } }
+            : {}),
+        },
+      } as const;
     case "plugins.setEnabled":
       if (!validatePluginsSetEnabledParams(params)) {
         invalid();
@@ -114,6 +152,65 @@ export function parseManagedGatewayAdminRequest(value: unknown) {
 }
 
 type Parsed = ReturnType<typeof parseManagedGatewayAdminRequest>;
+
+function projectPluginReview(
+  details: CapabilityConsentErrorDetails,
+  reply: unknown,
+): ManagedGatewayPluginReview | undefined {
+  if (
+    !Value.Check(PluginsInspectResultSchema, reply) ||
+    reply.plugin.id !== details.pluginId ||
+    reply.reviewToken !== details.reviewToken
+  )
+    return undefined;
+  const { id, name, version, installed, enabled, origin } = reply.plugin;
+  const source = reply.source;
+  const trust = reply.trust;
+  // The native review contains exactly the declared capability/grant metadata.
+  // Leave credentials, raw source specs, paths, scanner error text and unrelated
+  // plugin catalog details on the child, as with the rest of managed admin.
+  return {
+    details,
+    inspection: {
+      ok: true,
+      plugin: { id, name, version, installed, enabled, origin },
+      declared: reply.declared,
+      grants: reply.grants,
+      components: {
+        mapped: reply.components.mapped,
+        skills: reply.components.skills,
+        mcpServers: reply.components.mcpServers,
+        commands: reply.components.commands,
+        hooks: reply.components.hooks,
+        lspServers: reply.components.lspServers,
+        unavailable: reply.components.unavailable,
+      },
+      reviewToken: reply.reviewToken,
+      declaredSurfaceStatus: reply.declaredSurfaceStatus,
+      ...(source
+        ? {
+            source: {
+              kind: source.kind,
+              packageName: source.packageName,
+              integrity: source.integrity,
+              integrityKind: source.integrityKind,
+            },
+          }
+        : {}),
+      ...(trust
+        ? {
+            trust: {
+              disposition: trust.disposition,
+              checkedAt: trust.checkedAt,
+              acknowledgedAt: trust.acknowledgedAt,
+              pending: trust.pending,
+              stale: trust.stale,
+            },
+          }
+        : {}),
+    },
+  };
+}
 
 function project(request: Parsed, reply: unknown) {
   switch (request.operation) {
@@ -231,14 +328,48 @@ export async function runManagedGatewayAdmin(
         throw new Error("No exact native tracked plugin update");
       }
       mutationDispatched = true;
-      reply = await runner("plugins.install", plugin.update, options.signal);
+      reply = await runner(
+        "plugins.install",
+        {
+          ...plugin.update,
+          ...(request.params.acknowledgeCapabilities
+            ? { acknowledgeCapabilities: request.params.acknowledgeCapabilities }
+            : {}),
+        },
+        options.signal,
+      );
     } else {
       mutationDispatched = mutating;
       reply = await runner(request.operation, request.params, options.signal);
     }
     options.signal?.throwIfAborted();
     return { agentId: request.agentId, operation: request.operation, ...project(request, reply) };
-  } catch {
+  } catch (error) {
+    if (
+      request.operation === "plugins.update" &&
+      error instanceof ManagedGatewayPluginConsentRequired &&
+      error.details.pluginId === request.params.pluginId
+    ) {
+      // Native consent refusal confirms no installation. Read the exact current
+      // review from that same child; never authorize it on the parent's behalf.
+      options.signal?.throwIfAborted();
+      let review: ManagedGatewayPluginReview | undefined;
+      try {
+        const inspection = await runner(
+          "plugins.inspect",
+          { pluginId: request.params.pluginId },
+          options.signal,
+        );
+        review = projectPluginReview(error.details, inspection);
+      } catch {}
+      options.signal?.throwIfAborted();
+      return {
+        agentId: request.agentId,
+        operation: request.operation,
+        ok: false,
+        ...(review ? { review } : { reviewUnavailable: true }),
+      };
+    }
     // Native errors can contain request values; report an honest receipt boundary, not their text.
     throw new ManagedGatewayAdminError(
       "unconfirmed",

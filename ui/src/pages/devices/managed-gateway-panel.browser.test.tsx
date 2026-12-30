@@ -124,3 +124,114 @@ it("configures and clears only a stopped exact managed profile on its existing l
     mounted.unmount();
   }
 });
+
+it("reviews exact widened native capabilities before updating the selected child", async () => {
+  await i18n.setLocale("en");
+  await page.viewport(1100, 850);
+  const reviewToken = "a".repeat(64);
+  let version = "1.0.0";
+  let approved = 0;
+  const details = {
+    capabilityConsentCode: "PLUGIN_CAPABILITY_CONSENT_REQUIRED",
+    pluginId: "fixture",
+    reviewToken,
+    widened: { tools: ["fixture-new-tool"] },
+  };
+  const inspection = {
+    ok: true,
+    plugin: {
+      id: "fixture",
+      name: "Fixture plugin",
+      version: "2.0.0",
+      installed: true,
+      enabled: false,
+    },
+    reviewToken,
+    declared: {
+      channels: [],
+      providers: [],
+      tools: ["fixture-new-tool"],
+      contracts: [],
+      hooks: [],
+      mcpServers: [],
+      cliCommands: [],
+      cliBackends: [],
+      skills: [],
+      dangerousConfigFlags: [],
+    },
+    components: {
+      mapped: [],
+      skills: [],
+      mcpServers: [],
+      commands: [],
+      hooks: [],
+      lspServers: [],
+      unavailable: { capabilities: [], mcpServers: [], lspServers: [] },
+    },
+    grants: {
+      hooks: {
+        allowPromptInjection: { effective: false },
+        allowConversationAccess: { effective: false },
+      },
+    },
+  };
+  const invoke = vi.fn(async (request: ManagedGatewayInvokeRequest) => {
+    if (request.command === "gateway.lifecycle.v1") return { state: "started" };
+    if (request.params.operation === "plugins.list")
+      return {
+        mutationAllowed: true,
+        plugins: [
+          {
+            id: "fixture",
+            name: "Fixture plugin",
+            installed: true,
+            enabled: false,
+            state: "disabled",
+            version,
+            canUpdate: true,
+          },
+        ],
+      };
+    if (request.params.operation === "secrets.store.list") return { entries: [] };
+    if (request.params.operation === "plugins.update") {
+      const params = request.params.params as Record<string, unknown>;
+      if (!params.acknowledgeCapabilities) return { ok: false, review: { details, inspection } };
+      expect(params).toEqual({ pluginId: "fixture", acknowledgeCapabilities: { reviewToken } });
+      approved++;
+      version = "2.0.0";
+      return { ok: true, pluginId: "fixture", enabled: false, restartRequired: false };
+    }
+    throw Error("unexpected managed fixture request");
+  });
+  const mounted = mountSolid(() => (
+    <ManagedGatewayPanel
+      nodeId="managed-fixture"
+      agentId="synthetic"
+      lifecycle
+      admin
+      invoke={invoke}
+    />
+  ));
+  flush();
+  try {
+    await userEvent.click(page.getByRole("button", { name: "Check status" }));
+    await userEvent.click(page.getByRole("button", { name: "Load / refresh details" }));
+    await userEvent.click(page.getByRole("button", { name: "Update Fixture plugin" }));
+    await expect.element(page.getByText("fixture-new-tool", { exact: true }).first()).toBeVisible();
+    expect(approved).toBe(0);
+    await userEvent.click(page.getByRole("button", { name: "Cancel", exact: true }));
+    expect(approved).toBe(0);
+    await userEvent.click(page.getByRole("button", { name: "Update Fixture plugin" }));
+    await expect.element(page.getByText("fixture-new-tool", { exact: true }).first()).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Update", exact: true }));
+    await expect.poll(() => approved).toBe(1);
+    await userEvent.click(page.getByRole("button", { name: "Load / refresh details" }));
+    await expect.element(page.getByText("Fixture plugin", { exact: true })).toBeVisible();
+    expect(mounted.container.textContent).toContain("2.0.0");
+    expect(
+      invoke.mock.calls.every(([r]) => r.nodeId === "managed-fixture" && r.agentId === "synthetic"),
+    ).toBe(true);
+  } finally {
+    mounted.unmount();
+  }
+});

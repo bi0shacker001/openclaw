@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ManagedGatewayAdminError,
+  ManagedGatewayPluginConsentRequired,
   runManagedGatewayAdmin,
   type ManagedGatewayAdminRunner,
 } from "./managed-gateway-admin.js";
@@ -421,5 +422,157 @@ describe("managed gateway admin secret store", () => {
       signal: live.signal,
     });
     expect(run).toHaveBeenCalledWith("secrets.store.delete", { name: "A_B" }, live.signal);
+  });
+});
+
+describe("managed plugin update native capability review", () => {
+  const reviewToken = "a".repeat(64);
+  const details = {
+    capabilityConsentCode: "PLUGIN_CAPABILITY_CONSENT_REQUIRED" as const,
+    pluginId: "fixture",
+    reviewToken,
+    widened: { tools: ["fixture-new-tool"] },
+  };
+  const update = {
+    mode: "update" as const,
+    source: "npm" as const,
+    spec: "fixture",
+    expectedPluginId: "fixture",
+    enable: false,
+  };
+  const plugin = {
+    id: "fixture",
+    name: "Fixture",
+    installed: true,
+    enabled: false,
+    state: "disabled",
+    update,
+  };
+  const catalog = { mutationAllowed: true, diagnostics: [], plugins: [plugin] };
+  const inspection = {
+    ok: true,
+    plugin: { id: "fixture", name: "Fixture", version: "2.0.0", installed: true, enabled: false },
+    reviewToken,
+    declared: {
+      channels: [],
+      providers: [],
+      tools: ["fixture-new-tool"],
+      contracts: [],
+      hooks: [],
+      mcpServers: [],
+      cliCommands: [],
+      cliBackends: [],
+      skills: [],
+      dangerousConfigFlags: [],
+    },
+    components: {
+      mapped: [],
+      skills: [],
+      mcpServers: [],
+      commands: [],
+      hooks: [],
+      lspServers: [],
+      unavailable: { capabilities: [], mcpServers: [], lspServers: [] },
+    },
+    grants: {
+      hooks: {
+        allowPromptInjection: { effective: false },
+        allowConversationAccess: { effective: false },
+      },
+    },
+    source: { kind: "npm", spec: SECRET, packageName: "fixture" },
+    trust: { disposition: "review-required", reasons: [NATIVE_ERROR] },
+  };
+  it("returns only the exact native review and never retries without explicit acknowledgment", async () => {
+    const run = runner({});
+    run
+      .mockResolvedValueOnce(catalog)
+      .mockRejectedValueOnce(new ManagedGatewayPluginConsentRequired(details))
+      .mockResolvedValueOnce(inspection);
+    const result = await runManagedGatewayAdmin(
+      request("plugins.update", { pluginId: "fixture" }),
+      run,
+    );
+    expect(run.mock.calls).toEqual([
+      ["plugins.list", { runtimeVersion: true, updateActions: true }, undefined],
+      ["plugins.install", update, undefined],
+      ["plugins.inspect", { pluginId: "fixture" }, undefined],
+    ]);
+    expect(result).toMatchObject({
+      ok: false,
+      agentId: "dev",
+      operation: "plugins.update",
+      review: {
+        details,
+        inspection: {
+          plugin: { id: "fixture", version: "2.0.0" },
+          reviewToken,
+          declared: { tools: ["fixture-new-tool"] },
+        },
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain(SECRET);
+    expect(JSON.stringify(result)).not.toContain(NATIVE_ERROR);
+    const confirmed = runner({});
+    confirmed
+      .mockResolvedValueOnce(catalog)
+      .mockResolvedValueOnce({ ok: true, plugin, restartRequired: false });
+    expect(
+      await runManagedGatewayAdmin(
+        request("plugins.update", {
+          pluginId: "fixture",
+          acknowledgeCapabilities: { reviewToken },
+        }),
+        confirmed,
+      ),
+    ).toMatchObject({ ok: true, pluginId: "fixture", enabled: false });
+    expect(confirmed.mock.calls).toEqual([
+      ["plugins.list", { runtimeVersion: true, updateActions: true }, undefined],
+      ["plugins.install", { ...update, acknowledgeCapabilities: { reviewToken } }, undefined],
+    ]);
+  });
+  it("reports definite refusal if the native review token changed or cannot be read", async () => {
+    for (const reply of [{ ...inspection, reviewToken: "b".repeat(64) }, null]) {
+      const run = runner({});
+      run
+        .mockResolvedValueOnce(catalog)
+        .mockRejectedValueOnce(new ManagedGatewayPluginConsentRequired(details))
+        .mockResolvedValueOnce(reply);
+      expect(
+        await runManagedGatewayAdmin(request("plugins.update", { pluginId: "fixture" }), run),
+      ).toEqual({
+        agentId: "dev",
+        operation: "plugins.update",
+        ok: false,
+        reviewUnavailable: true,
+      });
+      expect(run).toHaveBeenCalledTimes(3);
+    }
+  });
+  it("refuses unrelated plugin consent and malformed acknowledgments", async () => {
+    const run = runner({});
+    run
+      .mockResolvedValueOnce(catalog)
+      .mockRejectedValueOnce(
+        new ManagedGatewayPluginConsentRequired({ ...details, pluginId: "other" }),
+      );
+    await expect(
+      runManagedGatewayAdmin(request("plugins.update", { pluginId: "fixture" }), run),
+    ).rejects.toThrow(/unconfirmed/);
+    expect(run).toHaveBeenCalledTimes(2);
+    for (const acknowledgeCapabilities of [
+      { reviewToken: "invalid" },
+      { reviewToken, other: true },
+      null,
+    ]) {
+      const never = runner({});
+      await expect(
+        runManagedGatewayAdmin(
+          request("plugins.update", { pluginId: "fixture", acknowledgeCapabilities }),
+          never,
+        ),
+      ).rejects.toThrow(/invalid/);
+      expect(never).not.toHaveBeenCalled();
+    }
   });
 });
