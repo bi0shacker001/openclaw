@@ -266,9 +266,11 @@ function finishNativeCompatibilityUpdate(
       !refreshAlreadyRequested &&
       !current.declaredCommands.includes(NODE_ROLE_CONVERT_COMMAND)
     ) {
-      // The old updater-only bridge is still available for compatibility,
-      // but cannot prove a modern launcher. Do not attempt an incompatible update.
-      return;
+      // The updater-only bridge or an operator-owned wrapper cannot prove a
+      // modern launcher. Do not call this a completed modern update.
+      throw new Error(
+        "The compatibility package is running, but this node service cannot refresh its native launcher from Devices. The modern update did not run.",
+      );
     }
     if (!canRequestNodeUpdate(context.nodeRegistry, current)) {
       throw new Error("The refreshed device no longer supports native updates.");

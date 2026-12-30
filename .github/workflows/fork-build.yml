@@ -112,7 +112,7 @@ jobs:
           jq -Rrsc '"commits=" + (split("\n") | map(select(length>0)) | tojson)' "$RUNNER_TEMP/revisions" >> "$GITHUB_OUTPUT"
 
       - id: carrier_mode
-        if: steps.release_mode.outputs.has_modern == 'true'
+        if: steps.release_mode.outputs.has_modern == 'true' && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/omw/develop'
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ needs.sync.outputs.tip || github.sha }}
@@ -200,9 +200,58 @@ jobs:
       contents: write
     concurrency: fork-release
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: needs.revisions.outputs.node_carrier == 'true'
+        with:
+          ref: ${{ needs.revisions.outputs.tip }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        if: needs.revisions.outputs.node_carrier == 'true'
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - run: corepack enable && pnpm install --frozen-lockfile --ignore-scripts
+        if: needs.revisions.outputs.node_carrier == 'true'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: openclaw-${{ needs.revisions.outputs.tip }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.revisions.outputs.node_carrier == 'true'
+        with:
+          name: openclaw-${{ needs.revisions.outputs.tip }}-node-bridge
+          path: node-compatibility
+      - name: Qualify the released legacy supervisor with the exact native carrier and modern packages
+        if: needs.revisions.outputs.node_carrier == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ needs.revisions.outputs.tip }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          source_version=$(node -p 'require("./package.json").version')
+          modern="$source_version.omw.$GITHUB_RUN_NUMBER"
+          carrier="${source_version%%-*}-omw.$((GITHUB_RUN_NUMBER - 1))"
+          for kind in modern carrier; do
+            if [[ "$kind" == modern ]]; then archive=openclaw.tgz; version="$modern"; else archive=node-compatibility/openclaw.tgz; version="$carrier"; fi
+            tar -xOzf "$archive" package/package.json | jq -e --arg version "$version" '.name == "openclaw" and .version == $version'
+            tar -xOzf "$archive" package/dist/build-info.json | jq -e --arg target "$TARGET" --arg version "$version" '.commit == $target and .version == $version'
+          done
+          old_tag=v2026.12.21-omw.7
+          old_sha=d48d1666dab708eb084ccae47035cfad2c65f3d3bece01760b915db0d9bb4945
+          old_source=7f02586af2aa93ababa74499e1d7f84cdce53e64
+          old_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$old_tag/openclaw.tgz"
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$old_tag")
+          jq -e --arg tag "$old_tag" --arg source "$old_source" --arg digest "sha256:$old_sha" --arg url "$old_url" '.tag_name == $tag and .target_commitish == $source and .draft == false and any(.assets[]; .name == "openclaw.tgz" and .digest == $digest and .browser_download_url == $url)' <<< "$release"
+          root=$(mktemp -d "$RUNNER_TEMP/legacy-node-compat.XXXXXXXX")
+          curl -fsSL --retry 3 "$old_url" -o "$root/old.tgz"
+          printf '%s  %s\n' "$old_sha" "$root/old.tgz" | sha256sum -c -
+          for kind in old carrier modern; do mkdir "$root/$kind"; done
+          tar -xzf "$root/old.tgz" -C "$root/old"
+          tar -xzf node-compatibility/openclaw.tgz -C "$root/carrier"
+          tar -xzf openclaw.tgz -C "$root/modern"
+          node scripts/run-vitest.mjs run --config test/vitest/vitest.unit-src.config.ts src/node-host/managed-node-launcher-refresh.test.ts
+          node scripts/check-legacy-node-launcher-transition.mjs "$root/old/package" "$root/carrier/package" "$root/modern/package" "$PWD/node_modules"
       - name: Publish the successful branch tip
         env:
           GH_TOKEN: ${{ github.token }}
@@ -294,11 +343,6 @@ jobs:
             --notes "Upstream v$beta ($source). Built by $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID$bridge_note" \
             openclaw.tgz SHA256SUMS
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        if: needs.revisions.outputs.node_carrier == 'true'
-        with:
-          name: openclaw-${{ needs.revisions.outputs.tip }}-node-bridge
-          path: node-compatibility
       - name: Publish the legacy-only node supervisor compatibility carrier
         if: needs.revisions.outputs.node_carrier == 'true'
         env:
@@ -330,7 +374,11 @@ jobs:
           if gh release view "$tag" >/dev/null 2>&1; then echo "Conflicting existing carrier tag $tag"; exit 1; fi
           tip=$(gh api "repos/$GH_REPO/git/ref/heads/omw/develop" --jq .object.sha)
           if [[ "$tip" != "$TARGET" ]]; then echo "Superseded by $tip"; exit 0; fi
+          stable_before=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
           gh release create "$tag" --target "$TARGET" --latest=false \
             --title "OpenClaw legacy node supervisor compatibility carrier $version" \
             --notes "OMW node supervisor compatibility carrier. OMW updater compatibility bridge. Old node supervisors only; not a normal Stable/Beta/Dev release. Upstream v$beta ($source), exact fork source $TARGET; full normal Beta $modern. Native qualified package run $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID." \
             openclaw.tgz SHA256SUMS
+          published=$(gh release view "$tag" --json isDraft,isPrerelease,targetCommitish,tagName)
+          jq -e --arg target "$TARGET" --arg tag "$tag" '.isDraft == false and .isPrerelease == false and .targetCommitish == $target and .tagName == $tag' <<< "$published"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$stable_before"
