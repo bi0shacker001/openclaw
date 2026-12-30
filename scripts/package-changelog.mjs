@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseForkVersion } from "../src/infra/fork-version.ts";
 import { reportLimitViolations } from "./lib/check-limits.mts";
 import { findChangelogSection, findReleaseChangelog } from "./lib/release-changelog.mjs";
 import { compactReleaseNotes } from "./lib/release-notes-compaction.mjs";
@@ -21,7 +22,8 @@ const PRERELEASE_VERSION_PATTERN =
   /^([0-9]{4}\.[1-9][0-9]*\.[1-9][0-9]*)-(?:alpha|beta)\.[1-9][0-9]*$/u;
 
 function resolvePackageChangelogVersions(packageVersion, options = {}) {
-  packageVersion = packageVersion.replace(/-omw\.[1-9][0-9]*$/u, "");
+  const fork = parseForkVersion(packageVersion);
+  packageVersion = fork?.upstream ?? fork?.dateCore ?? packageVersion;
   const match = RELEASE_VERSION_PATTERN.exec(packageVersion);
   if (!match) {
     throw new Error(
@@ -73,7 +75,7 @@ export function extractCurrentPackageChangelog(content, packageVersion, options 
     const compacted = compactReleaseNotes(
       releaseSection,
       "openclaw/openclaw",
-      `v${packageVersion}`,
+      `v${parseForkVersion(packageVersion)?.upstream ?? parseForkVersion(packageVersion)?.dateCore ?? packageVersion}`,
       options.recordPath,
     );
     if (compacted) {
