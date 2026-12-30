@@ -12,6 +12,7 @@ import {
 } from "../infra/iroh-native-build.js";
 import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
 import { applyPathPrepend } from "../infra/path-prepend.js";
+import { readServingBuildVersion } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
 import {
   prepareCandidateCommandEnv,
@@ -78,6 +79,7 @@ export async function prepareGit(params: {
   replayedRoot?: string;
   node: string;
   nodeEngine?: string;
+  forkDevVersion?: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs: number;
   onStep?: (name: string, status: "in_progress" | "completed") => void | Promise<void>;
@@ -90,6 +92,7 @@ export async function prepareGit(params: {
     OPENCLAW_UPDATE_RESTART_CMD: "",
     sourceRuntimePrepared: "false",
     GIT_COMMIT: params.sha,
+    OPENCLAW_FORK_DEV_VERSION: params.forkDevVersion,
   };
   applyPathPrepend(env, [path.dirname(params.node)]);
   let reason = "preflight-node-runtime-incompatible";
@@ -250,7 +253,12 @@ export async function prepareGit(params: {
       }
     }
     reason = "metadata-failed";
-    const version = await readPackageVersion(releaseRoot);
+    const version = params.forkDevVersion
+      ? await readServingBuildVersion(releaseRoot)
+      : await readPackageVersion(releaseRoot);
+    if (params.forkDevVersion && version !== params.forkDevVersion) {
+      throw new Error("Prepared source build does not match the qualified fork Dev version.");
+    }
     if (!version) {
       throw new Error("Prepared release has no package version.");
     }

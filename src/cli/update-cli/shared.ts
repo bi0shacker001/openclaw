@@ -9,6 +9,7 @@ import {
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveBrewOpenClawPath } from "../../infra/brew.js";
 import { hasErrnoCode } from "../../infra/errors.js";
+import { FORK_DEV_BRANCH, FORK_GIT_SOURCE } from "../../infra/fork-release.js";
 import { UPDATE_GIT_RETRY_DELAYS_MS, withGitNetworkRetry } from "../../infra/git-network-retry.js";
 import { resolveRequiredHomeDir } from "../../infra/home-dir.js";
 import {
@@ -279,7 +280,14 @@ async function cloneGitCheckoutTransactionally(
         commandResult = await runCommandWithTimeout(argv, options);
         return commandResult;
       },
-      argv: ["git", "clone", GIT_CLONE_BLOB_FILTER, UPSTREAM_REPOSITORY_URL, stagingDir],
+      argv: [
+        "git",
+        "clone",
+        GIT_CLONE_BLOB_FILTER,
+        ...(params.forkDev ? ["--branch", FORK_DEV_BRANCH, "--single-branch"] : []),
+        params.forkDev ? FORK_GIT_SOURCE : UPSTREAM_REPOSITORY_URL,
+        stagingDir,
+      ],
       env: params.env,
       timeoutMs: params.timeoutMs,
       progress: params.progress,
@@ -415,6 +423,7 @@ export async function ensureGitCheckout(params: {
   progress?: UpdateStepProgress;
   env?: NodeJS.ProcessEnv;
   assertCurrent?: () => void;
+  forkDev?: boolean;
 }): Promise<GitCheckoutResult> {
   await createSystemPackageOwnershipInspection(params.timeoutMs).assertUnowned(params.dir);
   const gitEnv = params.env ?? (await createGlobalInstallEnv());

@@ -621,7 +621,14 @@ async function runGatewayUpdateCheckOwned(
     return;
   }
 
-  if (status.installKind !== "package") {
+  if (
+    status.installKind !== "package" &&
+    !(
+      usesForkFeed() &&
+      status.installKind === "git" &&
+      (configuredChannel === "stable" || configuredChannel === "beta")
+    )
+  ) {
     clearAvailabilityState(nextState);
     clearAutoState(nextState);
     retireUpdateTarget(getUpdateSchedule() ?? initialSchedule, updateCampaign, params);

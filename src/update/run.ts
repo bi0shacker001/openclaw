@@ -13,6 +13,7 @@ import {
 } from "../cli/update-cli/shared.js";
 import { mutateConfigFileWithRetry } from "../config/mutate.js";
 import { formatErrorMessage, formatUncaughtError } from "../infra/errors.js";
+import { usesForkFeed } from "../infra/fork-release.js";
 import { gitCommandArgv } from "../infra/git-exec.js";
 import { resolveNodeNpm } from "../infra/node-npm.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
@@ -115,7 +116,7 @@ export async function prepareUpdate(params: {
   firstDevSwitch?: { devTarget?: DevUpdateTarget; reapplyLocalOverrides?: boolean };
   node?: string;
   restart?: boolean;
-  admitTarget?: (current: boolean) => Promise<void>;
+  admitTarget?: (current: boolean, version?: string) => Promise<void>;
   restoreChannel?: () => Promise<void>;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
@@ -302,7 +303,10 @@ export async function prepareUpdate(params: {
         ? ({ kind: "package" } as const)
         : await detectUpdateInstall(runningRoot);
       const packageInstall = install.kind === "package";
-      const targetKind = resolveTargetKind(install.kind, requestedChannel);
+      const targetKind = resolveTargetKind(
+        install.kind,
+        usesForkFeed() ? channel : requestedChannel,
+      );
       const residentPackage = packageInstall && (await hasReleaseUpdateOwner(env));
       if (packageInstall && !residentPackage && (await isNodeOnlyUpdateInstallation(env))) {
         return await fail(
@@ -324,7 +328,13 @@ export async function prepareUpdate(params: {
       }
       const releases = path.join(await fs.realpath(prefix), "releases") + path.sep;
       const globalPackage = targetKind === "package" && !runningRoot.startsWith(releases);
-      const firstSwitch = params.firstDevSwitch;
+      const forkDevSwitch =
+        usesForkFeed() &&
+        packageInstall &&
+        channel === "dev" &&
+        tag === undefined &&
+        sha === undefined;
+      const firstSwitch = params.firstDevSwitch ?? (forkDevSwitch ? {} : undefined);
       if (firstSwitch) {
         const servingPackage =
           residentPackage && serving.selection
@@ -374,6 +384,7 @@ export async function prepareUpdate(params: {
         const clone = await ensureGitCheckout({
           dir: resolveGitInstallDir(),
           timeoutMs: remainingMs(),
+          ...(usesForkFeed() && channel === "dev" ? { forkDev: true } : {}),
         });
         if (clone.step && clone.step.exitCode !== 0) {
           return await fail("git-clone-failed", clone.step.stderrTail || "Git clone failed.");
@@ -388,7 +399,10 @@ export async function prepareUpdate(params: {
         checkout: gitCheckout,
         tag,
         sha:
-          sha ?? (firstSwitch?.devTarget && resolveDevUpdateTargetRevision(firstSwitch.devTarget)),
+          usesForkFeed() && channel === "dev" && !sha
+            ? undefined
+            : (sha ??
+              (firstSwitch?.devTarget && resolveDevUpdateTargetRevision(firstSwitch.devTarget))),
         timeoutMs: remainingMs(),
         staging: staging.path,
         npm: nodeNpm,
@@ -416,7 +430,7 @@ export async function prepareUpdate(params: {
       }
       const sameVersion = packageTarget?.version === serving.version;
       if (!sameVersion) {
-        await params.admitTarget?.(false);
+        await params.admitTarget?.(false, target.version);
       }
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(
@@ -471,6 +485,7 @@ export async function prepareUpdate(params: {
               sha: target.sha,
               replayedRoot: target.replayedRoot,
               nodeEngine: target.engines?.node,
+              ...(target.forkDevVersion ? { forkDevVersion: target.forkDevVersion } : {}),
             })
           : await preparePackage({
               ...build,
