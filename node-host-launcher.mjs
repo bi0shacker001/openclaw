@@ -558,6 +558,15 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
         agentId: stagedRole.role.agentId,
       }
     : undefined;
+  if (pendingRole) {
+    try {
+      assertLocalNodeRole(pendingRole.role);
+    } catch {
+      requestedRole.error =
+        "Local service account or workspace changed before conversion; previous mode restored.";
+      pendingRole = undefined;
+    }
+  }
   if (stagedRole && !pendingRole) clearPendingLocalNodeRole(runtimeDirectory, stagedRole.requestId);
   let pending;
   let lastAcceptedRestartAt;
@@ -712,8 +721,17 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
                 // Only the existing authenticated node connection's ready notification commits.
                 commitLocalNodeRole(runtimeDirectory, roleCandidate.role);
                 childEnv = applyManagedNodeRole(childEnv, roleCandidate.role);
-                if (roleCandidate.fromServiceRefresh)
-                  clearPendingLocalNodeRole(runtimeDirectory, roleCandidate.requestId);
+                if (roleCandidate.fromServiceRefresh) {
+                  // The durable role has already committed. A cleanup failure cannot undo it;
+                  // the matching already-committed selector is recognized on the next start.
+                  try {
+                    clearPendingLocalNodeRole(runtimeDirectory, roleCandidate.requestId);
+                  } catch {
+                    process.stderr.write(
+                      "openclaw: committed node role pending receipt could not be removed.\n",
+                    );
+                  }
+                }
                 pendingRole = undefined;
                 releaseActivation?.();
                 releaseActivation = undefined;

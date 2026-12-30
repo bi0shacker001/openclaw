@@ -157,11 +157,13 @@ export function readPendingLocalNodeRole(runtimeDirectory) {
     !["ordinary", "managed"].includes(pending.expectedMode)
   )
     throw new Error("Invalid pending node role conversion");
-  return {
-    requestId: pending.requestId,
-    expectedMode: pending.expectedMode,
-    role: assertLocalNodeRole(pending.role),
-  };
+  if (
+    !pending.role ||
+    typeof pending.role !== "object" ||
+    !["ordinary", "managed"].includes(pending.role.mode)
+  )
+    throw new Error("Invalid pending node role value");
+  return { requestId: pending.requestId, expectedMode: pending.expectedMode, role: pending.role };
 }
 export function stagePendingLocalNodeRole(runtimeDirectory, pending) {
   assertLocalNodeRole(pending.role);
