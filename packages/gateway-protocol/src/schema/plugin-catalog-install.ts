@@ -28,6 +28,13 @@ export const PluginCatalogUpdateActionSchema = Type.Union([
   closedObject({
     mode: Type.Literal("update"),
     enable: Type.Boolean(),
+    source: Type.Literal("git"),
+    spec: NonEmptyString,
+    expectedPluginId: NonEmptyString,
+  }),
+  closedObject({
+    mode: Type.Literal("update"),
+    enable: Type.Boolean(),
     source: Type.Literal("clawhub"),
     packageName: NonEmptyString,
     version: Type.Optional(NonEmptyString),

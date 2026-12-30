@@ -81,7 +81,7 @@ export type ManagedPluginSourceInstallRequest =
       archivePath: string;
       mode: "install" | "update";
     }
-  | { source: "git"; spec: string; mode: "install" | "update" }
+  | { source: "git"; spec: string; mode: "install" | "update"; expectedPluginId?: string }
   | {
       source: "marketplace";
       marketplace: string;
@@ -603,7 +603,12 @@ async function installResolvedManagedPluginSource(
 
   if (request.source === "git") {
     return await complete(
-      installPluginFromGitSpec({ ...common, spec: request.spec, mode: request.mode }),
+      installPluginFromGitSpec({
+        ...common,
+        spec: request.spec,
+        mode: request.mode,
+        expectedPluginId: request.expectedPluginId,
+      }),
       {
         install: (result) => ({
           source: "git",

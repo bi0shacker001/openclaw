@@ -645,6 +645,7 @@ export const PluginsInstallParamsSchema = Type.Union([
     ...PluginInstallOptions,
     source: Type.Literal("git"),
     spec: NonEmptyString,
+    expectedPluginId: Type.Optional(NonEmptyString),
   }),
   closedObject({
     ...PluginInstallOptions,

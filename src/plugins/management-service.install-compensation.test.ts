@@ -109,7 +109,7 @@ const settlements = [
   },
   {
     failure: "runtime-apply",
-    request: { source: "git", spec: "git:example/demo", mode: "update" },
+    request: { source: "git", spec: "git:example/demo", mode: "update", expectedPluginId: "demo" },
   },
   {
     failure: "none",
@@ -217,6 +217,9 @@ describe("managed plugin install transactions", () => {
       }
       mocks.install.mockImplementation(
         async (params: Omit<Parameters<typeof installPluginFromPath>[0], "path">) => {
+          if (request.source === "git") {
+            expect(params.expectedPluginId).toBe(request.expectedPluginId);
+          }
           const result = await installPluginFromPath({
             ...params,
             path: sourceDir,

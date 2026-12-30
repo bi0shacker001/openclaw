@@ -329,6 +329,31 @@ describe("native plugin update", () => {
     expect(request.mock.calls.some(([method]) => method === "plugins.install")).toBe(false);
   });
 
+  it("updates only the exact tracked Git source on the installed row", async () => {
+    const gitUpdate = {
+      mode: "update",
+      source: "git",
+      spec: "git:owner/demo@main",
+      expectedPluginId: "calendar-runtime",
+      enable: true,
+    } as const satisfies PluginInstallRequest;
+    const gitPlugin = { ...installed, update: gitUpdate };
+    const { consent, refresh, request } = createConsentHarness(async (method) => {
+      if (method === "plugins.list") {
+        return createResult(gitPlugin);
+      }
+      return { ok: true, plugin: gitPlugin, restartRequired: false };
+    });
+    await refresh();
+    await consent.install({ ...gitUpdate, spec: "git:other/demo@main" }, rowKey);
+    await consent.install({ ...gitUpdate, expectedPluginId: "other" }, rowKey);
+    expect(request.mock.calls.some(([method]) => method === "plugins.install")).toBe(false);
+    await consent.install(gitUpdate, rowKey);
+    expect(request.mock.calls.find(([method]) => method === "plugins.install")?.[1]).toEqual(
+      gitUpdate,
+    );
+  });
+
   it("retries a failed unpersisted update only on explicit retry, once", async () => {
     let attempts = 0;
     const { consent, progress, refresh, request } = createConsentHarness(async (method) => {
