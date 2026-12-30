@@ -218,3 +218,36 @@ test(
     }
   },
 );
+test(
+  "changed local workspace before new supervisor startup restores old ordinary mode",
+  { skip: !runnable },
+  () => {
+    const f = fixture();
+    try {
+      mkdirSync(join(f.state, "node-runtime"));
+      const pending = join(f.state, "node-runtime", "role.pending.json");
+      writeFileSync(f.attempt, "old child staged");
+      writeFileSync(
+        pending,
+        JSON.stringify({
+          requestId,
+          expectedMode: "ordinary",
+          role: {
+            mode: "managed",
+            user: userInfo().username,
+            workspacePath: join(f.root, "missing"),
+            agentId: "fixture",
+          },
+        }),
+        { mode: 0o600 },
+      );
+      const result = f.run();
+      assert.equal(result.mode, "ordinary");
+      assert.match(result.error, /workspace changed/);
+      assert(!existsSync(pending));
+      assert(!existsSync(f.selector));
+    } finally {
+      rmSync(f.root, { recursive: true, force: true });
+    }
+  },
+);
