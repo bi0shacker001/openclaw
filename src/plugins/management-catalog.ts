@@ -1,3 +1,4 @@
+import path from "node:path";
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { PluginCatalogEntry } from "../../packages/gateway-protocol/src/schema/plugins.js";
@@ -13,6 +14,7 @@ import { parseClawHubPluginSpec } from "../infra/clawhub-spec.js";
 import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { normalizeCatalogIconUrl } from "./catalog-icon-registry.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "./current-plugin-metadata-state.js";
+import { isImmutableGitCommitRef, parseGitPluginSpec } from "./git-source-spec.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import { createInstalledPluginOwnershipResolver } from "./installed-plugin-package-ownership.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
@@ -82,9 +84,8 @@ export type ManagedPluginClawHubIconSource = {
 
 /**
  * Derives a native `plugins.install` update request from the exact tracked
- * registry install record. Returns undefined unless the source can be
- * reproduced verbatim (no official-name guessing, no other source kinds, no
- * cross-registry ClawHub substitution).
+ * install record. Returns undefined unless the source can be reproduced
+ * verbatim, without guessing the plugin source or exposing URL credentials.
  */
 export function resolveInstalledPluginUpdateAction(params: {
   pluginId: string;
@@ -108,6 +109,43 @@ export function resolveInstalledPluginUpdateAction(params: {
       mode: "update",
       source: "npm",
       spec: parsed.raw,
+      expectedPluginId: pluginId,
+      enable: params.enabled,
+    };
+  }
+  if (installRecord.source === "git") {
+    const spec = installRecord.spec ? parseGitPluginSpec(installRecord.spec) : null;
+    if (
+      !spec ||
+      spec.url !== installRecord.gitUrl ||
+      spec.ref !== installRecord.gitRef ||
+      !isImmutableGitCommitRef(installRecord.gitCommit) ||
+      (isImmutableGitCommitRef(spec.ref) &&
+        spec.ref?.toLowerCase() !== installRecord.gitCommit?.toLowerCase())
+    ) {
+      return undefined;
+    }
+    // Remote Git records have a reproducible source. Do not send local paths
+    // or embedded credential-bearing URLs back to the browser.
+    if (URL.canParse(spec.url)) {
+      const url = new URL(spec.url);
+      if (
+        !["https:", "http:", "ssh:", "git:"].includes(url.protocol) ||
+        !url.hostname ||
+        url.password ||
+        url.search ||
+        url.hash ||
+        ((url.protocol === "https:" || url.protocol === "http:") && url.username)
+      ) {
+        return undefined;
+      }
+    } else if (path.isAbsolute(spec.url) || !/^[^@/\\:\s]+@[^:/\\\s]+:.+/.test(spec.url)) {
+      return undefined;
+    }
+    return {
+      mode: "update",
+      source: "git",
+      spec: spec.input,
       expectedPluginId: pluginId,
       enable: params.enabled,
     };

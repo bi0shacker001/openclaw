@@ -387,6 +387,9 @@ export function createPluginsConsent(host: {
         (request.source === "npm" &&
           installed.update.source === "npm" &&
           request.spec !== installed.update.spec) ||
+        (request.source === "git" &&
+          installed.update.source === "git" &&
+          request.spec !== installed.update.spec) ||
         (request.source === "clawhub" &&
           installed.update.source === "clawhub" &&
           (request.packageName !== installed.update.packageName ||

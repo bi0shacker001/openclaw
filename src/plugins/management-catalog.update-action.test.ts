@@ -41,11 +41,78 @@ describe("resolveInstalledPluginUpdateAction", () => {
     expect(resolve({ source: "npm", spec: "demo@1.0.0", resolvedName: "other" })).toBeUndefined();
   });
 
-  it("has no update for git, path, archive, marketplace, or missing records", () => {
+  it("has no update for untracked Git, path, archive, marketplace, or missing records", () => {
     for (const source of ["git", "path", "archive", "marketplace"] as const) {
       expect(resolve({ source, spec: "demo" })).toBeUndefined();
     }
     expect(resolve(undefined)).toBeUndefined();
+  });
+
+  it("retains the exact tracked Git source, branch, identity and enabled state", () => {
+    const commit = "a".repeat(40);
+    expect(
+      resolve({
+        source: "git",
+        spec: "git:owner/demo@main",
+        gitUrl: "https://github.com/owner/demo.git",
+        gitRef: "main",
+        gitCommit: commit,
+      }),
+    ).toEqual({
+      mode: "update",
+      source: "git",
+      spec: "git:owner/demo@main",
+      expectedPluginId: "demo",
+      enable: false,
+    });
+    expect(
+      resolve({
+        source: "git",
+        spec: "git:ssh://git@git.example.test/demo.git#main",
+        gitUrl: "ssh://git@git.example.test/demo.git",
+        gitRef: "main",
+        gitCommit: commit,
+      })?.source,
+    ).toBe("git");
+    expect(
+      resolve({
+        source: "git",
+        spec: `git:owner/demo@${commit}`,
+        gitUrl: "https://github.com/owner/demo.git",
+        gitRef: commit,
+        gitCommit: commit,
+      })?.source,
+    ).toBe("git");
+  });
+
+  it("does not project unverified, substituted, local, or credential-bearing Git sources", () => {
+    const commit = "a".repeat(40);
+    const record = {
+      source: "git",
+      spec: "git:owner/demo@main",
+      gitUrl: "https://github.com/owner/demo.git",
+      gitRef: "main",
+      gitCommit: commit,
+    } as const;
+    for (const changed of [
+      { ...record, gitUrl: "https://github.com/other/demo.git" },
+      { ...record, gitRef: "other" },
+      { ...record, gitCommit: "unknown" },
+      { ...record, spec: `git:owner/demo@${commit}`, gitRef: commit, gitCommit: "b".repeat(40) },
+      { ...record, spec: "git:file:///tmp/demo.git#main", gitUrl: "file:///tmp/demo.git" },
+      {
+        ...record,
+        spec: "git:https://token@example.test/demo.git#main",
+        gitUrl: "https://token@example.test/demo.git",
+      },
+      {
+        ...record,
+        spec: "git:https://example.test/demo.git?token=value#main",
+        gitUrl: "https://example.test/demo.git?token=value",
+      },
+    ]) {
+      expect(resolve(changed)).toBeUndefined();
+    }
   });
 
   it("requires the install record owner to be the exact plugin", () => {
