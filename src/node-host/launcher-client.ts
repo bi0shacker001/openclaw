@@ -1,6 +1,6 @@
 import type { EventEmitter } from "node:events";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { parseForkDevSourcePin, type ForkDevSourcePin } from "../infra/fork-dev.js";
+import { parseForkDevSourcePin, type ForkDevSourcePin } from "../infra/fork-dev-pin.js";
 
 const CHANNEL_MARKER = Symbol.for("openclaw.node-host.launcher-channel");
 const CHILD_MARKER = Symbol.for("openclaw.node-host.launcher-child");
@@ -97,7 +97,7 @@ export function requestNodeHostLauncherRestart(params: {
   /** Set for an explicit update, which skips the launcher's 12-hour restart interval. */
   requestId?: string;
   /** Explicit same-version source transition (null selects the qualified package). */
-  devSource?: import("../infra/fork-dev.js").ForkDevSourcePin | null;
+  devSource?: ForkDevSourcePin | null;
 }): Promise<void> {
   return requestLauncherReply(
     { type: "openclaw.node.restart", ...params },

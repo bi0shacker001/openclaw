@@ -40,7 +40,18 @@ beforeAll(async () => {
         js: 'import { createRequire as __ocCreateRequire } from "node:module"; const require = __ocCreateRequire(import.meta.url);',
       },
       write: false,
+      metafile: true,
     });
+    if (entry === "src/node-host/launcher-bootstrap.ts") {
+      // Keep runtime release discovery out of this native bootstrap chunk;
+      // bundling another copy of the package-root export breaks live-update
+      // compatibility chunks when the normal core bundle exports it too.
+      const inputs = Object.values(built.metafile.outputs).flatMap((output) =>
+        Object.entries(output.inputs).filter(([, input]) => input.bytesInOutput > 0),
+      );
+      expect(inputs.map(([name]) => name)).not.toContain("src/infra/openclaw-root.ts");
+      expect(inputs.map(([name]) => name)).not.toContain("src/infra/fork-release.ts");
+    }
     const output = built.outputFiles[0];
     if (!output) {
       throw new Error(`The ${entry} fixture did not compile.`);

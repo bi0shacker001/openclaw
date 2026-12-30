@@ -1,24 +1,17 @@
+import { parseForkDevSourcePin as parseSourcePin, type ForkDevSourcePin } from "./fork-dev-pin.js";
 import { FORK_REPOSITORY } from "./fork-release.js";
 import { formatForkVersion } from "./fork-version.js";
+
+export type { ForkDevSourcePin } from "./fork-dev-pin.js";
+
+// Retain the original source export for existing runtime compatibility chunks.
+export function parseForkDevSourcePin(value: unknown): ForkDevSourcePin | null {
+  return parseSourcePin(value);
+}
 
 export const FORK_DEV_METADATA_REF = "omw/dev-qualified";
 const shaPattern = /^[0-9a-f]{40}$/u;
 const digestPattern = /^[0-9a-f]{64}$/u;
-
-export type ForkDevSourcePin = { metadataCommit: string; sourceCommit: string };
-
-export function parseForkDevSourcePin(value: unknown): ForkDevSourcePin | null {
-  if (typeof value !== "object" || value === null) {
-    return null;
-  }
-  const { metadataCommit, sourceCommit } = value as Partial<ForkDevSourcePin>;
-  return typeof metadataCommit === "string" &&
-    shaPattern.test(metadataCommit) &&
-    typeof sourceCommit === "string" &&
-    shaPattern.test(sourceCommit)
-    ? { metadataCommit, sourceCommit }
-    : null;
-}
 
 export type ForkDevQualification = {
   sourceCommit: string;
