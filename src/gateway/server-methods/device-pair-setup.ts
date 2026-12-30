@@ -10,8 +10,15 @@ import {
 import { quoteCliArg } from "../../cli/quote-cli-arg.js";
 import { readDevicePairSetupCompletion } from "../../infra/device-bootstrap.js";
 import { registerDevicePairingJoinCode } from "../../infra/device-pairing-join-code.js";
+import { readForkDevQualification } from "../../infra/fork-dev.js";
+import { forkRelease } from "../../infra/fork-release.js";
+import { isForkVersion } from "../../infra/fork-version.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
-import { channelToNpmTag, resolveEffectiveUpdateChannel } from "../../infra/update-channels.js";
+import {
+  channelToNpmTag,
+  resolveEffectiveUpdateChannel,
+  type UpdateChannel,
+} from "../../infra/update-channels.js";
 import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.js";
 import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
 import { resolveUpdateInstallKind } from "../../infra/update-check.js";
@@ -30,7 +37,7 @@ import {
   VOICE_NODE_PAIRING_SETUP_BOOTSTRAP_PROFILE,
 } from "../../shared/device-bootstrap-profile.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { VERSION } from "../../version.js";
+import { resolveRuntimeServiceForkDevSourcePin, VERSION } from "../../version.js";
 import { respondUnavailableOnThrow } from "./response.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -38,13 +45,50 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 
 const MAX_QR_DATA_URL_LENGTH = 16_384;
 
-async function resolveJoinPackage(): Promise<{ packageSpec: string; versionNote?: string }> {
+async function resolveJoinPackage(
+  configChannel?: UpdateChannel,
+): Promise<{ packageSpec?: string; versionNote?: string }> {
   const status = currentUpdateCheckLifecycle().installStatus?.status ?? {
     installKind: await resolveUpdateInstallKind(
       await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url, argv1: process.argv[1] }),
       { timeoutMs: 1_000 },
     ).catch(() => "unknown" as const),
   };
+  if (isForkVersion(VERSION)) {
+    const runningDevPin = resolveRuntimeServiceForkDevSourcePin();
+    const channel = resolveEffectiveUpdateChannel({
+      currentVersion: VERSION,
+      ...status,
+      configChannel: configChannel ?? (runningDevPin ? "dev" : undefined),
+    }).channel;
+    if (channel === "stable" || channel === "beta") {
+      try {
+        const release = await forkRelease(VERSION, undefined, channel);
+        return { packageSpec: release.url };
+      } catch {
+        return {
+          versionNote: `Install the matching qualified OMW ${channel} Gateway build (${VERSION}) before running this command. Its exact package could not be confirmed; no stock npm fallback is used.`,
+        };
+      }
+    }
+    if (channel === "dev") {
+      try {
+        const qualification = await readForkDevQualification(undefined, runningDevPin ?? undefined);
+        const source = `${qualification.sourceCommit} (${qualification.version})`;
+        return {
+          versionNote: `Install the qualified OMW Dev Git source ${source} before running this command. Dev is built from immutable source, not installed from the stock npm registry.`,
+        };
+      } catch {
+        return {
+          versionNote: `Install the matching qualified OMW Dev Gateway build (${VERSION}) before running this command. Its source qualification could not be confirmed.`,
+        };
+      }
+    }
+    return {
+      versionNote:
+        "Extended Stable is not an OMW fork channel. Install the matching qualified fork Gateway build before running this command.",
+    };
+  }
   const versionNote =
     "The machine needs a matching Gateway build; the exact npm release could not be confirmed.";
   if (status.installKind === "package" || status.installKind === "host") {
@@ -162,7 +206,7 @@ export const devicePairSetupHandlers: GatewayRequestHandlers = {
           | undefined;
         if (params.joinUrl === true) {
           const parsedJoinUrl = resolveDevicePairingJoinBaseUrl(resolved.payload);
-          const { packageSpec, versionNote } = await resolveJoinPackage();
+          const { packageSpec, versionNote } = await resolveJoinPackage(config.update?.channel);
           assertJoinCurrent?.();
           const shortcode = await registerDevicePairingJoinCode({
             payload: resolved.payload,
@@ -176,7 +220,7 @@ export const devicePairSetupHandlers: GatewayRequestHandlers = {
           parsedJoinUrl.hash = "";
           joinUrl = parsedJoinUrl.toString();
           const target = quoteCliArg(joinUrl);
-          const serviceCommand = `npx -y ${packageSpec} connect ${target} --service`;
+          const serviceCommand = `${packageSpec ? `npx -y ${quoteCliArg(packageSpec)}` : "openclaw"} connect ${target} --service`;
           joinCommands = {
             command: `${serviceCommand} --session-host`,
             serviceCommand,
