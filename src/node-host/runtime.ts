@@ -299,6 +299,15 @@ export async function prepareNodeHostRuntime(params?: {
       () => true,
       () => false,
     ));
+  const roleConversion =
+    !params?.ephemeral &&
+    process.platform === "linux" &&
+    (process.getuid?.() ?? 0) > 0 &&
+    (supportsNodeHostLauncherRoleConversion() ||
+      (isNodeHostLauncherChild() &&
+        (await (
+          await import("./managed-node-launcher-refresh.js")
+        ).canRefreshOwnedNodeLauncher())));
   const buildManifest = (pluginManifest: typeof pluginNodeHost) =>
     buildNodeHostManifest({
       pluginManifest,
@@ -309,11 +318,7 @@ export async function prepareNodeHostRuntime(params?: {
       desktopStreamingEnabled: desktopHostConfig.enabled,
       ephemeral: params?.ephemeral === true,
       selfUpdate: isNodeHostLauncherChild() && params?.ephemeral !== true,
-      roleConversion:
-        supportsNodeHostLauncherRoleConversion() &&
-        process.platform === "linux" &&
-        params?.ephemeral !== true &&
-        (process.getuid?.() ?? 0) > 0,
+      roleConversion,
       managedGatewayControl: params?.managedGatewayControl === true,
       pathEnv,
     });

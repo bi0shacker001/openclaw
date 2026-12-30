@@ -24,6 +24,8 @@ import {
   assertLocalNodeRole,
   readLocalNodeRole,
   commitLocalNodeRole,
+  readPendingLocalNodeRole,
+  clearPendingLocalNodeRole,
 } from "./node-host-role.mjs";
 
 const CHILD_ARGUMENT = "--openclaw-node-host-child";
@@ -534,11 +536,32 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
   let childExecArgv = process.execArgv;
   const savedRole = readLocalNodeRole(runtimeDirectory);
   let childEnv = savedRole ? applyManagedNodeRole(process.env, savedRole) : { ...process.env };
-  let pendingRole;
-  let requestedRole;
+  const stagedRole = readPendingLocalNodeRole(runtimeDirectory);
+  const effectiveMode =
+    childEnv.OPENCLAW_PERSONA_WORKER_TYPE === "managed" ? "managed" : "ordinary";
+  if (
+    stagedRole &&
+    stagedRole.expectedMode !== effectiveMode &&
+    stagedRole.role.mode !== effectiveMode
+  ) {
+    clearPendingLocalNodeRole(runtimeDirectory, stagedRole.requestId);
+    throw new Error("Pending node conversion no longer matches the local mode");
+  }
+  let pendingRole =
+    stagedRole && stagedRole.expectedMode === effectiveMode
+      ? { ...stagedRole, fromServiceRefresh: true }
+      : undefined;
+  let requestedRole = stagedRole
+    ? {
+        requestId: stagedRole.requestId,
+        mode: stagedRole.role.mode,
+        agentId: stagedRole.role.agentId,
+      }
+    : undefined;
+  if (stagedRole && !pendingRole) clearPendingLocalNodeRole(runtimeDirectory, stagedRole.requestId);
   let pending;
   let lastAcceptedRestartAt;
-  let releaseActivation;
+  let releaseActivation = pendingRole ? claimActivation(runtimeDirectory) : undefined;
   let requestedUpdate;
   let stoppingSignal;
   let child;
@@ -689,6 +712,8 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
                 // Only the existing authenticated node connection's ready notification commits.
                 commitLocalNodeRole(runtimeDirectory, roleCandidate.role);
                 childEnv = applyManagedNodeRole(childEnv, roleCandidate.role);
+                if (roleCandidate.fromServiceRefresh)
+                  clearPendingLocalNodeRole(runtimeDirectory, roleCandidate.requestId);
                 pendingRole = undefined;
                 releaseActivation?.();
                 releaseActivation = undefined;
@@ -829,6 +854,8 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
       if (roleCandidate && !ready) {
         if (requestedRole)
           requestedRole.error ??= "Converted node failed to reconnect; previous mode restored.";
+        if (roleCandidate.fromServiceRefresh)
+          clearPendingLocalNodeRole(runtimeDirectory, roleCandidate.requestId);
         pendingRole = undefined;
         releaseActivation?.();
         releaseActivation = undefined;

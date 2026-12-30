@@ -874,7 +874,6 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     if (
       stopping ||
       roleConversionInProgress ||
-      !supportsNodeHostLauncherRoleConversion() ||
       !preparedRuntime.manifest.commands.includes(NODE_ROLE_CONVERT_COMMAND)
     ) {
       await responder.error(
@@ -884,10 +883,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       return;
     }
     roleConversionInProgress = true;
+    let accepted = false;
+    let request: ReturnType<typeof parseManagedNodeConversionRequest> | undefined;
     try {
-      const request = parseManagedNodeConversionRequest(
-        safeParseJsonRecord(frame.paramsJSON ?? ""),
-      );
+      request = parseManagedNodeConversionRequest(safeParseJsonRecord(frame.paramsJSON ?? ""));
       const role = prepareManagedNodeConversion(request, {
         env: process.env,
         localWorkspacePath: resolveAgentWorkspaceDir(cfg, resolveDefaultAgentId(cfg)),
@@ -905,17 +904,39 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
           env: process.env,
         });
       }
-      await requestNodeHostLauncherRoleConversion({ requestId: request.requestId, role });
-      // Acknowledgment means accepted, never converted. The supervisor commits only after
-      // the new child's authenticated hello and sends node.role.status on that connection.
-      try {
-        await responder.json({ requestId: request.requestId, phase: "restarting" });
-      } finally {
+      const acknowledge = async () => {
+        accepted = true;
+        await responder.json({ requestId: request!.requestId, phase: "restarting" });
+      };
+      if (supportsNodeHostLauncherRoleConversion()) {
+        await requestNodeHostLauncherRoleConversion({ requestId: request.requestId, role });
+        // Acknowledgment means accepted, not converted; supervisor commits on authenticated ready.
+        try {
+          await acknowledge();
+        } finally {
+          void finish(0);
+        }
+      } else {
+        const { refreshOwnedNodeLauncherForRole } =
+          await import("./managed-node-launcher-refresh.js");
+        await refreshOwnedNodeLauncherForRole({ request, role, beforeRestart: acknowledge });
         void finish(0);
       }
     } catch (error) {
       roleConversionInProgress = false;
-      await responder.error("UNAVAILABLE", formatErrorMessage(error));
+      if (accepted && request) {
+        await client
+          .request(
+            "node.event",
+            buildNodeEventParams("node.role.status", {
+              requestId: request.requestId,
+              mode: request.mode,
+              error:
+                "The existing service launcher could not be refreshed; previous mode retained.",
+            }),
+          )
+          .catch(() => undefined);
+      } else await responder.error("UNAVAILABLE", formatErrorMessage(error));
     }
   }
 

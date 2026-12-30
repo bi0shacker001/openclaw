@@ -7,6 +7,7 @@ import {
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
   NODE_ROLE_CONVERT_COMMAND,
 } from "../../infra/node-commands.js";
+import { managedNodeProfileId } from "../../shared/managed-node-profile-id.js";
 import {
   canRequestNodeRoleConversion,
   getNodeWorkerSupervisorTransport,
@@ -15,6 +16,7 @@ import {
 } from "../node-registry-private.js";
 import type { NodeSession } from "../node-session.types.js";
 import { isConfiguredAgent } from "./agents-config-mutations.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestContext } from "./shared-types.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
@@ -74,15 +76,26 @@ function validateSelection(
   if (
     !isConfiguredAgent(cfg, agentId) ||
     conflicting ||
-    profile?.provider !== "device" ||
-    profile.settings?.device !== nodeId ||
-    (profile.settings?.inference !== undefined && profile.settings.inference !== "gateway") ||
     (previous && (previous.deviceId !== nodeId || previous.profileId !== profileId))
   ) {
     throw new Error("Select a configured persona and its exact device worker profile.");
   }
+  if (profile) {
+    if (
+      profile.provider !== "device" ||
+      (profile.install !== undefined && profile.install !== "bundle") ||
+      profile.settings?.device !== nodeId ||
+      (profile.settings?.inference !== undefined && profile.settings.inference !== "gateway")
+    ) {
+      throw new Error(
+        `Worker profile "${profileId}" exists but is not compatible with the selected device; not changed.`,
+      );
+    }
+  } else if (previous || profileId !== managedNodeProfileId(agentId)) {
+    throw new Error("Select a compatible existing profile or the native profile for this persona.");
+  }
   if (mode === "ordinary") {
-    if (previous?.workerType !== "managed")
+    if (previous && previous.workerType !== "managed")
       throw new Error("The selected managed persona binding has changed.");
     if (Object.values(cfg.cloudWorkers?.requiredAgentCronJobs ?? {}).includes(agentId))
       throw new Error(
@@ -100,7 +113,6 @@ export function projectConvertedBinding(
   const previous = validateSelection(cfg, conversion);
   if (!isDeepStrictEqual(previous, conversion.previousBinding))
     throw new Error("The selected persona binding changed while the device was restarting.");
-  const workers = cfg.cloudWorkers!;
   if (conversion.mode === "managed") {
     if (
       !workspacePath ||
@@ -109,6 +121,15 @@ export function projectConvertedBinding(
       (previous?.workspacePath && previous.workspacePath !== workspacePath)
     )
       throw new Error("Signed node workspace does not match the selected persona.");
+    const workers = (cfg.cloudWorkers ??= {});
+    // Creating the minimum native device profile is part of the explicit
+    // conversion, only after the exact signed managed reconnect was verified.
+    workers.profiles ??= {};
+    workers.profiles[conversion.profileId] ??= {
+      provider: "device",
+      install: "bundle",
+      settings: { device: conversion.nodeId, inference: "gateway" },
+    };
     workers.requiredAgentDevices = {
       ...workers.requiredAgentDevices,
       [conversion.agentId]: {
@@ -118,7 +139,8 @@ export function projectConvertedBinding(
         workspacePath,
       },
     };
-  } else {
+  } else if (cfg.cloudWorkers && previous) {
+    const workers = cfg.cloudWorkers;
     const remaining = { ...workers.requiredAgentDevices };
     delete remaining[conversion.agentId];
     if (Object.keys(remaining).length) workers.requiredAgentDevices = remaining;
@@ -127,7 +149,8 @@ export function projectConvertedBinding(
 }
 
 export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
-  "node.role.convert": async ({ params, respond, context, client }) => {
+  "node.role.convert": async (opts) => {
+    const { params, respond, context, client } = opts;
     const fail = (message: string) =>
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, message));
     if (!client?.connect?.scopes?.includes("operator.admin")) {
@@ -170,13 +193,15 @@ export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
         (currentMode === "managed" && persona?.agentId !== agentId)
       )
         throw new Error("The selected node's current persona or mode does not match.");
-      const previousBinding = validateSelection(context.getRuntimeConfig(), {
-        nodeId,
-        agentId,
-        profileId,
-        mode,
-      });
-      if (mode === "ordinary" && previousBinding?.workspacePath !== persona?.workspacePath)
+      const selection = { nodeId, agentId, profileId, mode } as const;
+      const authority = readGatewayRequestMutationAuthority(opts);
+      authority.assertCurrent();
+      const previousBinding = validateSelection(context.getRuntimeConfig(), selection);
+      if (
+        mode === "ordinary" &&
+        previousBinding &&
+        previousBinding.workspacePath !== persona?.workspacePath
+      )
         throw new Error("The signed workspace does not match the managed binding.");
       const conversion: Pending = {
         requestId: randomUUID(),
@@ -212,6 +237,17 @@ export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
         expectedConnId: session.connId,
         expectedPairingGeneration: session.pairingGeneration,
         params: { requestId: conversion.requestId, expectedMode: currentMode, mode, agentId },
+        isDispatchAuthorized: () => {
+          try {
+            authority.assertCurrent();
+            return isDeepStrictEqual(
+              validateSelection(context.getRuntimeConfig(), selection),
+              previousBinding,
+            );
+          } catch {
+            return false;
+          }
+        },
         timeoutMs: 30_000,
       });
       if (!result.ok) {
@@ -248,7 +284,7 @@ export async function acceptNodeRoleConversionStatus(
     conversion.expiresAt < Date.now() ||
     receipt.requestId !== conversion.requestId ||
     receipt.mode !== conversion.mode ||
-    session.connId === conversion.previousConnId ||
+    (session.connId === conversion.previousConnId && typeof receipt.error !== "string") ||
     session.pairingIdentity !== conversion.pairingIdentity ||
     session.pairingGeneration !== conversion.pairingGeneration
   )
@@ -300,15 +336,24 @@ export async function acceptNodeRoleConversionStatus(
       throw new Error("The reconnected device is not ordinary.");
     if (!current.sessionCommandsCeiling?.includes(NODE_ROLE_CONVERT_COMMAND))
       throw new Error("Converted device no longer advertises its native conversion capability.");
-    await mutateConfigFileWithRetry({
-      afterWrite: { mode: "auto" },
-      mutate: async (draft) => {
-        await assertConnection();
-        if (conversion.mode === "managed" && (!proof || !transport.isCurrent(proof)))
-          throw new Error("Managed node proof changed.");
-        projectConvertedBinding(draft, conversion, persona?.workspacePath);
-      },
-    });
+    if (conversion.mode === "ordinary" && !conversion.previousBinding) {
+      // A parent restart may have lost an accepted conversion's pending receipt.
+      // An explicit owner demotion of that exact signed persona must not strand
+      // it, and there is no binding to remove. Never write an unrelated config.
+      await assertConnection();
+      if (validateSelection(context.getRuntimeConfig(), conversion) !== undefined)
+        throw new Error("The selected persona binding changed while the device was restarting.");
+    } else {
+      await mutateConfigFileWithRetry({
+        afterWrite: { mode: "auto" },
+        mutate: async (draft) => {
+          await assertConnection();
+          if (conversion.mode === "managed" && (!proof || !transport.isCurrent(proof)))
+            throw new Error("Managed node proof changed.");
+          projectConvertedBinding(draft, conversion, persona?.workspacePath);
+        },
+      });
+    }
     conversion.status = { phase: "done", mode: conversion.mode };
   } catch (error) {
     conversion.status = {
