@@ -21,6 +21,14 @@ import {
   startRuntime,
 } from "./runtime.test-support.js";
 
+const desktop = vi.hoisted(() => ({
+  acquire: vi.fn(),
+  stop: vi.fn(async () => undefined),
+}));
+vi.mock("../gateway/desktop/managed-linux.js", () => ({
+  createManagedLinuxDesktop: vi.fn(() => desktop),
+}));
+
 const pluginNodeHost = await import("./plugin-node-host.js");
 
 type SkillBinsResponse = { bins: string[] };
@@ -520,4 +528,36 @@ describe("node-host invoke input dispatch", () => {
       expect(input).not.toHaveBeenCalled();
     });
   });
+});
+
+it.each([
+  { managedGatewayControl: true, managed: true, port: undefined, expected: true },
+  { managedGatewayControl: false, managed: true, port: undefined, expected: false },
+  { managedGatewayControl: true, managed: false, port: undefined, expected: false },
+  { managedGatewayControl: true, managed: true, port: 5900, expected: false },
+])("owns the desktop supervisor only for explicit managed persona mode: %j", async (options) => {
+  const { prepareNodeHostRuntime } = await import("./runtime.js");
+  const { createManagedLinuxDesktop } = await import("../gateway/desktop/managed-linux.js");
+  vi.mocked(createManagedLinuxDesktop).mockClear();
+  desktop.acquire.mockClear();
+  desktop.stop.mockClear();
+  const prepared = await prepareNodeHostRuntime({
+    config: {
+      nodeHost: { skills: { enabled: false } },
+      desktop: { host: { enabled: true, managed: options.managed, port: options.port } },
+    },
+    managedGatewayControl: options.managedGatewayControl,
+    env: { PATH: "/usr/bin" },
+  });
+  const runtime = await prepared.start({
+    client: createNodeHostClient(async () => ({ bins: [] })),
+  });
+  try {
+    expect(createManagedLinuxDesktop).toHaveBeenCalledTimes(options.expected ? 1 : 0);
+    expect(desktop.acquire).not.toHaveBeenCalled();
+    await runtime.cancelAll();
+    expect(desktop.stop).toHaveBeenCalledTimes(options.expected ? 1 : 0);
+  } finally {
+    await runtime.close();
+  }
 });

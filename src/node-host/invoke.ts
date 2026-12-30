@@ -322,6 +322,7 @@ export async function handleInvoke(
           gatewayTlsFingerprint: runtime.gatewayTlsFingerprint,
           gatewayCloudflareAccess: runtime.gatewayCloudflareAccess,
           config: runtime.desktopHostConfig,
+          managedDesktop: runtime.managedDesktop,
           signal: runtime.signal,
           emitStatus: runtime.emitProgress,
         });

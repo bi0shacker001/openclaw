@@ -216,7 +216,15 @@ workers, macOS, and Windows. Microphone forwarding is not supported.
 
 A paired macOS, Windows, or Linux node can share its own desktop in the same
 panel. Sharing is on by default for nodes and uses a VNC server on the node's own
-loopback address. OpenClaw does not start one there.
+loopback address. Ordinary paired nodes use their own VNC service.
+
+A managed Linux persona node can instead set `desktop.host.managed: true` in
+its node-local config with no explicit `desktop.host.port`. Opening its existing
+Devices desktop viewer starts the native headless TigerVNC/XFCE desktop as that
+persona's Linux account on a separate loopback port; a parent disconnect or node
+shutdown stops it. Install the same [managed Linux desktop dependencies](#desktop)
+on the node host first. Ordinary nodes and explicitly configured VNC ports
+retain their existing behavior.
 
 | Node                                                | Where to turn sharing on or off                          |
 | --------------------------------------------------- | -------------------------------------------------------- |

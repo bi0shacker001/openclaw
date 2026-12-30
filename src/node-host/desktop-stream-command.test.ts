@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { ManagedLinuxDesktop } from "../gateway/desktop/managed-linux.js";
 import { rawDataToString } from "../infra/ws.js";
 import {
   invokeNodeDesktopStream,
@@ -261,7 +262,22 @@ describe("node desktop stream command", () => {
           }),
       );
 
-      for (const kind of ["public", "worker"] as const) {
+      const managedDesktop: ManagedLinuxDesktop = {
+        acquire: vi.fn(async () => ({
+          attachment: { kind: "tcp", host: "127.0.0.1", port: rfbPort },
+          auth: "vnc-password",
+          vncPassword: "managed-persona-password",
+        })),
+        acquireComputer: vi.fn(async () => {
+          throw new Error("not used");
+        }),
+        stop: vi.fn(async () => undefined),
+        status: () => ({ state: "not-started" }),
+      };
+      const kinds = securityTypes.includes(2)
+        ? (["public", "worker", "managed"] as const)
+        : (["public", "worker"] as const);
+      for (const [index, kind] of kinds.entries()) {
         const controller = new AbortController();
         const emitStatus = vi.fn(async () => undefined);
         const connection = {
@@ -283,7 +299,11 @@ describe("node desktop stream command", () => {
             ? invokeNodeWorkerDesktopStream(connection)
             : invokeNodeDesktopStream({
                 ...connection,
-                config: { enabled: true, port: rfbPort },
+                config:
+                  kind === "managed"
+                    ? { enabled: true, managed: true }
+                    : { enabled: true, port: rfbPort },
+                ...(kind === "managed" ? { managedDesktop } : {}),
                 emitStatus,
               });
         void running.catch(() => undefined);
@@ -291,7 +311,7 @@ describe("node desktop stream command", () => {
           controller.abort();
           await running.catch(() => undefined);
         });
-        await vi.waitFor(() => expect(streams).toHaveLength(kind === "public" ? 1 : 2));
+        await vi.waitFor(() => expect(streams).toHaveLength(index + 1));
         const stream = streams.at(-1);
         if (!stream) {
           throw new Error("expected desktop stream attachment");
@@ -301,9 +321,13 @@ describe("node desktop stream command", () => {
           expect(stream.metadata).toEqual({
             auth: kind === "worker" ? workerAuth : auth,
             ...(kind === "worker" ? { vncPassword: "lease-password" } : {}),
+            ...(kind === "managed" ? { vncPassword: "managed-persona-password" } : {}),
           }),
         );
-        if (kind === "public") {
+        if (kind === "managed") {
+          expect(managedDesktop.acquire).toHaveBeenCalledTimes(1);
+        }
+        if (kind !== "worker") {
           await vi.waitFor(() =>
             expect(emitStatus).toHaveBeenCalledWith("desktop stream attached\n"),
           );
