@@ -462,6 +462,7 @@ function finishNativeCompatibilityUpdate(
       });
     })
     .catch(() => {});
+  return undefined;
 }
 
 export const nodePairingHandlers: GatewayRequestHandlers = {
