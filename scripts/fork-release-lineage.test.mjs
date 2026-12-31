@@ -64,3 +64,23 @@ test("validates upstream version and disallows a zero-addition release", (t) => 
   const target = f.commit("fork");
   assert.throws(() => releaseRevision({ ...f, channel: "stable", target, version: "2026.12.25" }), /versions must match/);
 });
+
+test("advances the existing fork tip without rewriting history or counting upstream commits", (t) => {
+  const f = fixture(t);
+  const oldTip = f.commit("first fork addition");
+  assert.equal(releaseRevision({ ...f, channel: "testing", target: oldTip }), 1);
+  f.git("checkout", "-q", "--detach", f.upstream);
+  writeFileSync(join(f.cwd, "upstream-file"), "upstream changes");
+  f.git("add", "upstream-file");
+  f.git("commit", "-qm", "upstream work");
+  const version = "2026.12.24-beta.4";
+  writeFileSync(join(f.cwd, "package.json"), JSON.stringify({ version }));
+  f.git("add", "package.json");
+  f.git("commit", "-qm", "upstream release beta.4");
+  const upstream = f.git("rev-parse", "HEAD");
+  f.git("checkout", "-q", "--detach", oldTip);
+  f.git("merge", "-q", "--no-ff", upstream, "-m", "Integrate latest upstream release");
+  const target = f.commit("second fork addition");
+  f.git("merge-base", "--is-ancestor", oldTip, target);
+  assert.equal(releaseRevision({ ...f, version, upstream, channel: "testing", target }), 3);
+});
