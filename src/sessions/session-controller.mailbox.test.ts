@@ -24,6 +24,7 @@ import {
   registerReplyOperationSuccessorBarrier,
 } from "./session-controller.barriers.js";
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
+import { hasEarlierTurnInput } from "./session-controller.mailbox-source.js";
 import {
   reserveSessionControllerSource,
   bindSessionControllerSource,
@@ -146,6 +147,32 @@ function revocableAuthority(message: string, beforeThrow?: () => void) {
 }
 
 describe("controller mailbox scheduling", () => {
+  it("detects only earlier reservations that still hold turn order", async () => {
+    const earlier = reserveSource();
+    const next = reserveSource();
+    const later = reserveSource();
+
+    expect(hasEarlierTurnInput(earlier)).toBe(false);
+    expect(hasEarlierTurnInput(next)).toBe(true);
+    expect(hasEarlierTurnInput(later)).toBe(true);
+
+    await settleInputs(earlier);
+    expect(hasEarlierTurnInput(next)).toBe(false);
+    expect(hasEarlierTurnInput(later)).toBe(true);
+    await settleInputs(next);
+    expect(hasEarlierTurnInput(later)).toBe(false);
+  });
+
+  it("does not treat an earlier yielding reply as a queued turn", () => {
+    const replying = interruptSource();
+    const next = reserveSource();
+
+    expect(hasEarlierTurnInput(next)).toBe(true);
+    releaseSessionControllerSourceTurn(replying);
+    expect(replying.mailbox.entries).toContain(replying);
+    expect(hasEarlierTurnInput(next)).toBe(false);
+  });
+
   it("publishes runnable turns through settlement, not unbound injections", async () => {
     const run = source("steer");
     const target = captureSessionTarget({
