@@ -40,6 +40,17 @@ export type SessionPlacementCreateParams = Omit<SessionCreateParams, "execNode">
         worktree?: undefined;
         repository?: undefined;
       }
+    | {
+        worktree?: undefined;
+        repository?: undefined;
+        deviceFolder?: undefined;
+        cwd?: undefined;
+        projectId?: undefined;
+        worktreeSource?: undefined;
+        worktreeBaseRef?: undefined;
+        worktreeName?: undefined;
+        catalogId?: undefined;
+      }
     | { worktree: true; repository?: undefined; deviceFolder?: undefined }
     | {
         repository: NonNullable<SessionCreateParams["repository"]>;
@@ -111,11 +122,23 @@ export function parseSessionPlacementCreateParams(
   value: unknown,
   sessionKey: string,
   agentId: string,
+  target: SessionPlacementTarget,
 ): SessionPlacementCreateParams | null {
   if (!isRecord(value)) {
     return null;
   }
   const record = value;
+  // A required persona can use its Gateway-owned workspace without sending a local path.
+  const implicitWorkspace =
+    target.kind === "profile" &&
+    target.required === true &&
+    record.worktree === undefined &&
+    record.worktreeSource === undefined &&
+    record.worktreeBaseRef === undefined &&
+    record.worktreeName === undefined &&
+    record.projectId === undefined &&
+    record.catalogId === undefined &&
+    record.cwd === undefined;
   if (
     Object.keys(record).some((key) => !PLACEMENT_CREATE_FIELDS.has(key)) ||
     record.key !== sessionKey ||
@@ -140,7 +163,7 @@ export function parseSessionPlacementCreateParams(
         record.worktreeName !== undefined ||
         record.catalogId !== undefined
       : record.repository === undefined
-        ? record.worktree !== true
+        ? !implicitWorkspace && record.worktree !== true
         : !isSessionRepository(record.repository) ||
           record.worktree !== undefined ||
           record.projectId !== undefined ||
@@ -248,7 +271,12 @@ function validateSessionPlacementRecovery(
         !isNonEmptyString(value.error) ||
         value.error.length > SESSION_PLACEMENT_ERROR_MAX_LENGTH)) ||
     (value.phase === "creating" &&
-      !parseSessionPlacementCreateParams(value.createParams, value.sessionKey, value.agentId))
+      !parseSessionPlacementCreateParams(
+        value.createParams,
+        value.sessionKey,
+        value.agentId,
+        target,
+      ))
   ) {
     return null;
   }

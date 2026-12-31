@@ -51,6 +51,19 @@ describe("pending session placement recovery state", () => {
     sessionStorage.clear();
   });
 
+  it("recovers an implicit workspace only for a required profile", () => {
+    const pending = new PendingSessionPlacementRecoveryState();
+    const createParams = { agentId: "cloud", message: "" };
+    const target = { kind: "profile", profileId: "managed-cloud", required: true } as const;
+    expect(stageCreate(pending, { createParams })).toBeNull();
+    expect(
+      stageCreate(pending, { target, createParams: { ...createParams, cwd: "/tmp" } }),
+    ).toBeNull();
+    const staged = stageCreate(pending, { target, createParams });
+    expect(staged).toMatchObject(createParams);
+    expect(pending.restore(gatewayUrl, recoveryScope)?.createParams).toEqual(staged);
+  });
+
   it("does not restore a creating draft owned by another mounted surface", () => {
     const context = {};
     const palette = new PendingSessionPlacementRecoveryState(() => context);
