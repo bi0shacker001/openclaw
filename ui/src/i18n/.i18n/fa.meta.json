@@ -1,9 +1,19 @@
 {
-  "fallbackKeys": [],
-  "generatedAt": "2026-12-28T01:54:25.800Z",
+  "fallbackKeys": [
+    "configHints.gateway%2Eauth%2EbrowserLogin.help.v1-1495j55-5g",
+    "configHints.gateway%2Eauth%2EbrowserLogin.label.v1-1i7wrxv-k",
+    "configHints.gateway%2Eauth%2EbrowserLogin%2ErequestOfflineAccess.help.v1-1pe8b4v-6p",
+    "configHints.gateway%2Eauth%2EbrowserLogin%2ErequestOfflineAccess.label.v1-1lwdlq4-v",
+    "configHints.gateway%2Eauth%2EbrowserLogin%2EsessionMaxAgeSeconds.help.v1-ya9li-5e",
+    "configHints.gateway%2Eauth%2EbrowserLogin%2EsessionMaxAgeSeconds.label.v1-1k07eiy-11",
+    "devices.inventory.forceUpdateHint",
+    "devices.inventory.forceUpdateNode",
+    "devices.inventory.forceUpdateNodeName"
+  ],
+  "generatedAt": "2026-12-31T18:59:58.661Z",
   "locale": "fa",
-  "sourceHash": "2584c4eed566e219dae89c9f0c477ebacbf8eb0daac0519dd0bdeda5d960926c",
-  "totalKeys": 15820,
-  "translatedKeys": 15820,
+  "sourceHash": "fd0c213f6cde35b1f23884623436f0f057f54bede1af17be5e2ff27b9fec1f76",
+  "totalKeys": 15898,
+  "translatedKeys": 15889,
   "workflow": 1
 }
