@@ -697,7 +697,11 @@ if (fs.existsSync(process.env.TEST_ATTEMPT)) {
       const result = await completed(f.update(candidate));
       expect(jsonLines(result.stdout)).toEqual([
         {
-          outcome: { requestId: "request-1", version: "2026.9.2", ...(error ? { error } : {}) },
+          outcome: {
+            requestId: "request-1",
+            version: "2026.9.2",
+            ...(error ? { error, restored: true } : {}),
+          },
         },
       ]);
     },
@@ -905,5 +909,109 @@ describe("qualified fork source transitions", () => {
       ]);
       await expectSelection(f.current, candidate.prefix);
     }
+  });
+});
+
+describe("forced same-version reinstall", () => {
+  const version = "2026.9.1";
+  const previousBody = `
+const outcome = new Promise((resolve) => onNodeHostLauncherUpdateOutcome(resolve));
+await ready();
+if (fs.existsSync(process.env.TEST_ATTEMPT)) {
+  report({ restored: await outcome });
+  process.exit(0);
+}
+fs.writeFileSync(process.env.TEST_ATTEMPT, 'started');
+try {
+  await requestNodeHostLauncherRestart({
+    runtimeRoot: process.env.TEST_RUNTIME_ROOT,
+    version,
+    ...(process.env.TEST_REQUEST_ID ? { requestId: process.env.TEST_REQUEST_ID } : {}),
+    ...(process.env.TEST_FORCE ? { force: true } : {}),
+  });
+  report({ ok: true });
+  process.exit(0);
+} catch (error) {
+  report({ ok: false, error: error.message });
+  process.exit(2);
+}
+`;
+  const freshBody = `
+const outcome = new Promise((resolve) => onNodeHostLauncherUpdateOutcome(resolve));
+const keepAlive = setInterval(() => {}, 1000);
+await ready();
+report({ outcome: await outcome });
+clearInterval(keepAlive);
+process.exit(0);
+`;
+
+  async function reinstall(candidateBody: string) {
+    const f = await fixture();
+    const previous = await f.release(previousBody, version);
+    const prefix = path.join(f.runtimeDirectory, "releases", "fresh-generation");
+    const candidate = {
+      prefix,
+      packageRoot: path.join(prefix, "lib", "node_modules", "openclaw"),
+      version,
+    };
+    await writePackage(candidate.packageRoot, version, candidateBody);
+    await f.select(previous.prefix);
+    return { f, previous, candidate };
+  }
+
+  it("activates a freshly installed copy of the running version", async () => {
+    const { f, candidate } = await reinstall(freshBody);
+    const result = await completed(
+      f.update(candidate, { TEST_REQUEST_ID: "force-1", TEST_FORCE: "1" }),
+    );
+    expect(jsonLines(result.stdout)).toEqual([
+      { ok: true },
+      { outcome: { requestId: "force-1", version } },
+    ]);
+    await expectSelection(f.current, candidate.prefix);
+    await expectMissing(f.lock);
+  });
+
+  it("restores the previous runtime and says so when the fresh copy never reconnects", async () => {
+    const { f, previous, candidate } = await reinstall("process.exit(42);");
+    const result = await completed(
+      f.update(candidate, { TEST_REQUEST_ID: "force-2", TEST_FORCE: "1" }),
+    );
+    expect(jsonLines(result.stdout)).toEqual([
+      { ok: true },
+      {
+        restored: {
+          requestId: "force-2",
+          version,
+          restored: true,
+          error: expect.stringContaining("previous version was restored"),
+        },
+      },
+    ]);
+    await expectSelection(f.current, previous.prefix);
+    await expectMissing(f.lock);
+  });
+
+  it.each([
+    ["without force, as an older launcher would treat it", { TEST_REQUEST_ID: "r" }],
+    ["without a request ID", { TEST_FORCE: "1" }],
+  ])("refuses the same version %s and keeps serving", async (_label, env) => {
+    const { f, previous, candidate } = await reinstall(freshBody);
+    const result = await completed(f.update(candidate, env), 2);
+    expect(jsonLines(result.stdout)).toEqual([expect.objectContaining({ ok: false })]);
+    await expectSelection(f.current, previous.prefix);
+    await expectMissing(f.lock);
+  });
+
+  it("refuses to reinstall the runtime that is already running", async () => {
+    const { f, previous } = await reinstall(freshBody);
+    const result = await completed(
+      f.update(previous, { TEST_REQUEST_ID: "force-3", TEST_FORCE: "1" }),
+      2,
+    );
+    expect(jsonLines(result.stdout)).toEqual([
+      { ok: false, error: expect.stringContaining("freshly installed runtime") },
+    ]);
+    await expectSelection(f.current, previous.prefix);
   });
 });

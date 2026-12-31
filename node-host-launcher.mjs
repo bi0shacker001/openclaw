@@ -553,10 +553,24 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
   const runtimeDirectory = path.join(stateDir, "node-runtime");
   const currentPath = path.join(runtimeDirectory, "current");
   let active = { entryPath, packageRoot, manifest: readPackage(packageRoot) };
-  const assertCurrentVersionAdvances = (next, sourceTransition) => {
+  const assertCurrentVersionAdvances = (next, sourceTransition, force = false) => {
     const order = compareVersions(next.manifest.version, active.manifest.version);
-    if (order < 0 || (order === 0 && sourceTransition === undefined)) {
+    if (order < 0 || (order === 0 && sourceTransition === undefined && !force)) {
       throw new Error("The selected node runtime must be newer than the running version.");
+    }
+    if (order === 0 && force) {
+      // An explicit reinstall activates a freshly installed copy of the running version.
+      if (realpathSync(next.packageRoot) === realpathSync(active.packageRoot)) {
+        throw new Error("A forced node reinstall requires a freshly installed runtime.");
+      }
+      if (
+        sourceTransition !== undefined &&
+        !sameForkSource(readForkRuntimeSource(next).devSource, sourceTransition)
+      ) {
+        throw new Error(
+          "The reinstalled node runtime does not match the requested fork build source.",
+        );
+      }
     }
     const current = resolveCurrentRuntime(runtimeDirectory);
     if (
@@ -566,7 +580,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
     ) {
       throw new Error("The selected node runtime does not match the requested fork build source.");
     }
-    if (order === 0) {
+    if (order === 0 && !force) {
       const before = readForkRuntimeSource(active);
       const after = readForkRuntimeSource(next);
       if (
@@ -679,7 +693,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
             pending.manifest.version,
           );
           assertCompatibleSchemas(active.manifest, next.manifest);
-          assertCurrentVersionAdvances(next, pending.sourceTransition);
+          assertCurrentVersionAdvances(next, pending.sourceTransition, pending.force);
           candidate = next;
         } catch (error) {
           process.stderr.write(
@@ -687,6 +701,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
           );
           if (requestedUpdate) {
             requestedUpdate.error = `The prepared update changed before restart: ${error.message}`;
+            requestedUpdate.restored = true;
           }
           pending = undefined;
           releaseActivation?.();
@@ -721,6 +736,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
             ...(roleCandidate ? applyManagedNodeRole(childEnv, roleCandidate.role) : childEnv),
             OPENCLAW_NODE_ROLE_CONVERSION_V1: "1",
             OPENCLAW_NODE_SOURCE_TRANSITION_V1: "1",
+            OPENCLAW_NODE_FORCE_REINSTALL_V1: "1",
           },
           stdio: ["inherit", "inherit", "inherit", pipeTransport ? "pipe" : "ipc"],
         });
@@ -732,6 +748,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
             candidateFailed = true;
             if (requestedUpdate && candidate) {
               requestedUpdate.error = `OpenClaw ${candidate.manifest.version} did not reconnect within five minutes, so the previous version was restored.`;
+              requestedUpdate.restored = true;
             }
             if (requestedRole && roleCandidate)
               requestedRole.error = "Converted node did not reconnect; previous mode restored.";
@@ -913,8 +930,12 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
                 );
               sourceTransition = parseForkSourceTransition(message.devSource);
             }
-            assertCurrentVersionAdvances(next, sourceTransition);
-            pending = { ...next, sourceTransition };
+            const force = message.force === true;
+            if (force && !requestId) {
+              throw new Error("A forced node reinstall requires an explicit update request.");
+            }
+            assertCurrentVersionAdvances(next, sourceTransition, force);
+            pending = { ...next, sourceTransition, force };
             requestedUpdate = requestId && {
               requestId,
               version: next.manifest.version,
@@ -979,6 +1000,7 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
         if (requestedUpdate) {
           const exit = result.signal ? `signal ${result.signal}` : `code ${result.code}`;
           requestedUpdate.error ??= `OpenClaw ${candidate.manifest.version} exited with ${exit} before it reconnected, so the previous version was restored.`;
+          requestedUpdate.restored = true;
         }
         pending = undefined;
         releaseActivation?.();

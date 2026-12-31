@@ -69,6 +69,7 @@ import {
 import type { NodeInvokeRequestPayload } from "./invoke-types.js";
 import {
   isNodeHostLauncherChild,
+  supportsNodeHostLauncherForceReinstall,
   supportsNodeHostLauncherRoleConversion,
   supportsNodeHostLauncherSourceTransition,
   requestNodeHostLauncherRoleConversion,
@@ -917,7 +918,9 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     if (
       stopping ||
       roleConversionInProgress ||
-      (supportsNodeHostLauncherRoleConversion() && supportsNodeHostLauncherSourceTransition()) ||
+      (supportsNodeHostLauncherRoleConversion() &&
+        supportsNodeHostLauncherSourceTransition() &&
+        supportsNodeHostLauncherForceReinstall()) ||
       !preparedRuntime.manifest.commands.includes(NODE_LAUNCHER_REFRESH_COMMAND)
     ) {
       await responder.error(
@@ -1065,12 +1068,28 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       return;
     }
     const target = typeof targetVersion === "string" ? targetVersion : undefined;
-    const requestId =
-      devSource !== undefined
+    if (payload?.force !== undefined && (payload.force !== true || target !== VERSION)) {
+      await responder.error(
+        "INVALID_REQUEST",
+        "A forced update can only reinstall the exact version this node is running.",
+      );
+      return;
+    }
+    const force = payload?.force === true;
+    if (force && !supportsNodeHostLauncherForceReinstall()) {
+      await responder.error(
+        "UNAVAILABLE",
+        "This device's node launcher cannot reinstall the running version. Refresh the launcher first.",
+      );
+      return;
+    }
+    const requestId = force
+      ? autoUpdater?.request(target, devSource, true)
+      : devSource !== undefined
         ? autoUpdater?.request(target, devSource)
         : autoUpdater?.request(target);
     if (requestId) {
-      await responder.json({ requestId });
+      await responder.json({ requestId, ...(force ? { force: true } : {}) });
     } else {
       await responder.error(
         "UNAVAILABLE",
@@ -1118,7 +1137,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     });
   }
   if (canAutoUpdate()) {
-    onNodeHostLauncherUpdateOutcome(({ requestId, version, error, devSource }) => {
+    onNodeHostLauncherUpdateOutcome(({ requestId, version, error, devSource, restored }) => {
       void startAutoUpdate().then(
         () =>
           autoUpdater?.reportOutcome({
@@ -1126,6 +1145,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
             phase:
               (devSource !== undefined &&
                 !isDeepStrictEqual(resolveRuntimeServiceForkDevSourcePin(), devSource)) ||
+              restored ||
               (error && version !== VERSION)
                 ? "failed"
                 : "done",

@@ -416,6 +416,81 @@ describe("node runner auto-update handoff", () => {
     updateMocks.discover.mockReset().mockResolvedValue({ version: "9999.1.0" });
   });
 
+  it("refuses a forced reinstall outside a launcher that can activate it", async () => {
+    mocks.nodeHostCommands = ["node.update.v1"];
+    updateMocks.discover.mockResolvedValue({ version: VERSION });
+    await withRunningNodeHost({}, async ({ client }) => {
+      receiveHello(undefined, 1);
+      await expectCalls(updateMocks.discover);
+      mocks.capturedGatewayClientOptions[0]?.onEvent?.({
+        type: "event",
+        event: "node.invoke.request",
+        payload: {
+          id: "force-1",
+          nodeId: "device-test",
+          command: "node.update.v1",
+          paramsJSON: JSON.stringify({ targetVersion: VERSION, force: true }),
+        },
+      });
+      await vi.waitFor(() =>
+        expect(client.request).toHaveBeenCalledWith("node.invoke.result", {
+          id: "force-1",
+          nodeId: "device-test",
+          ok: false,
+          error: {
+            code: "UNAVAILABLE",
+            message: expect.stringContaining("cannot reinstall the running version"),
+          },
+        }),
+      );
+      expect(updateMocks.prepare).not.toHaveBeenCalled();
+    });
+    updateMocks.discover.mockReset().mockResolvedValue({ version: "9999.1.0" });
+  });
+
+  it.each([
+    ["a different target version", { targetVersion: "9999.1.0", force: true }],
+    ["no target version", { force: true }],
+    ["a force flag that is not exactly true", { targetVersion: VERSION, force: "yes" }],
+  ])(
+    "rejects a forced request with %s before any update can be dispatched",
+    async (_label, params) => {
+      vi.stubEnv("OPENCLAW_NODE_FORCE_REINSTALL_V1", "1");
+      mocks.nodeHostCommands = ["node.update.v1"];
+      updateMocks.discover.mockResolvedValue({ version: VERSION });
+      await withRunningNodeHost({}, async ({ client }) => {
+        receiveHello(undefined, 1);
+        await expectCalls(updateMocks.discover);
+        updateMocks.prepare.mockClear();
+        updateMocks.send.mockClear();
+        mocks.capturedGatewayClientOptions[0]?.onEvent?.({
+          type: "event",
+          event: "node.invoke.request",
+          payload: {
+            id: "force-bad",
+            nodeId: "device-test",
+            command: "node.update.v1",
+            paramsJSON: JSON.stringify(params),
+          },
+        });
+        await vi.waitFor(() =>
+          expect(client.request).toHaveBeenCalledWith("node.invoke.result", {
+            id: "force-bad",
+            nodeId: "device-test",
+            ok: false,
+            error: {
+              code: "INVALID_REQUEST",
+              message: expect.stringContaining("exact version this node is running"),
+            },
+          }),
+        );
+        expect(updateMocks.prepare).not.toHaveBeenCalled();
+        expect(updateMocks.send).not.toHaveBeenCalled();
+      });
+      updateMocks.discover.mockReset().mockResolvedValue({ version: "9999.1.0" });
+    },
+  );
+
   it("refuses an update request that its command list leaves out", async () => {
     mocks.useFakeRuntime = false;
     mocks.configureNodeHost.mockResolvedValueOnce({

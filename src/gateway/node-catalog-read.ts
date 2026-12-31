@@ -24,6 +24,7 @@ import { resolveSshNodeCommands } from "./node-command-policy.js";
 import {
   canRequestNodeUpdate,
   canRequestNodeRoleConversion,
+  canRequestNodeLauncherRefresh,
   collectNodeCatalogRuntimeState,
   readNodeCatalogRevision,
   readNodeUpdateStatus,
@@ -212,6 +213,14 @@ export async function readKnownNodeCatalog(
         canRequestNodeUpdate(registry, live) &&
         (versionOrder < 0 ||
           (versionOrder === 0 && issues?.some((issue) => issue.code === "update-required")));
+      const forceUpdateOffered =
+        live &&
+        !updateOffered &&
+        live.version === VERSION &&
+        canRequestNodeUpdate(registry, live) &&
+        runtime.managedAgentByNodeId.has(nodeId) &&
+        (runtime.forceReinstallNodeIds.has(nodeId) ||
+          canRequestNodeLauncherRefresh(registry, live));
       const lastSeen = resolveEffectiveLastSeen(live, devicePairing, nodePairing);
       const lastConnectedAtMs = maxDefinedTimestamp(
         nodePairing?.lastConnectedAtMs,
@@ -288,6 +297,7 @@ export async function readKnownNodeCatalog(
         ...(live && workerBundle ? { workerBundle } : {}),
         ...(issues?.length ? { issues } : {}),
         ...(updateOffered ? { updateSupported: true as const } : {}),
+        ...(forceUpdateOffered ? { forceUpdateSupported: true as const } : {}),
         ...(roleConversionSupported ? { roleConversionSupported: true as const } : {}),
         ...(roleConversionStatus ? { roleConversionStatus } : {}),
         ...(updateStatus ? { updateStatus } : {}),

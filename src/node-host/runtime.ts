@@ -34,6 +34,7 @@ import { requestsClaudeNodeSkillRuntime } from "./invoke-agent-cli-claude-params
 import { handleInvoke, type NodeInvokeRequestPayload } from "./invoke.js";
 import {
   isNodeHostLauncherChild,
+  supportsNodeHostLauncherForceReinstall,
   supportsNodeHostLauncherRoleConversion,
   supportsNodeHostLauncherSourceTransition,
 } from "./launcher-client.js";
@@ -304,7 +305,9 @@ export async function prepareNodeHostRuntime(params?: {
     !params?.ephemeral && process.platform === "linux" && (process.getuid?.() ?? 0) > 0;
   const launcherRefresh =
     localRoleEligible &&
-    (!supportsNodeHostLauncherRoleConversion() || !supportsNodeHostLauncherSourceTransition()) &&
+    (!supportsNodeHostLauncherRoleConversion() ||
+      !supportsNodeHostLauncherSourceTransition() ||
+      !supportsNodeHostLauncherForceReinstall()) &&
     isNodeHostLauncherChild() &&
     (await (await import("./managed-node-launcher-refresh.js")).canRefreshOwnedNodeLauncher());
   const roleConversion =

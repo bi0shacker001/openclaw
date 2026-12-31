@@ -51,6 +51,7 @@ export function gatewaySnapshot(
   methods: string[] = [],
   scopes = ["operator.read", "operator.pairing"],
   roleAllowsAdmin?: boolean,
+  serverVersion?: string,
 ): ApplicationGatewaySnapshot {
   return createApplicationGatewaySnapshot({
     client,
@@ -59,6 +60,7 @@ export function gatewaySnapshot(
     hello: {
       type: "hello-ok",
       protocol: 1,
+      ...(serverVersion ? { server: { version: serverVersion, connId: "gateway-conn" } } : {}),
       auth: { role: "operator", scopes, roleAllowsAdmin },
       features: { methods },
       snapshot: { presence: [gatewayPresence] },

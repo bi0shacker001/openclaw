@@ -318,6 +318,7 @@ async function dispatchPackage(
   session: NodeSession,
   targetVersion: string,
   check?: () => void,
+  force = false,
 ) {
   const source =
     targetVersion === VERSION ? await managedUpdateSource(context, session) : undefined;
@@ -327,12 +328,23 @@ async function dispatchPackage(
     expectedConnId: session.connId,
     expectedPairingGeneration: session.pairingGeneration,
     isDispatchAuthorized: () => authorized(check) && (source?.isDispatchAuthorized() ?? true),
-    params: { targetVersion, ...(source ? { devSource: source.devSource } : {}) },
+    params: {
+      targetVersion,
+      ...(source ? { devSource: source.devSource } : {}),
+      ...(force ? { force: true } : {}),
+    },
     timeoutMs: 30_000,
   });
   if (!result.ok)
     throw new Error(result.error?.message ?? "The device did not accept the update request.");
-  const id = safeParseJsonRecord(result.payloadJSON ?? "")?.requestId;
+  const reply = safeParseJsonRecord(result.payloadJSON ?? "");
+  if (force && reply?.force !== true) {
+    // An older runner would treat this as an ordinary request and report "already current".
+    throw new Error(
+      `This device runs ${targetVersion} but cannot reinstall it yet. ${UPDATE_BY_HAND}`,
+    );
+  }
+  const id = reply?.requestId;
   return typeof id === "string" ? id : undefined;
 }
 
@@ -346,8 +358,11 @@ export async function startNativeNodeUpdate(
   session: NodeSession,
   accepted: (id?: string) => void,
   check?: () => void,
+  options: { force?: boolean } = {},
 ) {
   let targetVersion = VERSION;
+  // Forcing only repairs the exact Gateway version the node already reports.
+  const force = options.force === true && session.version === VERSION;
   const currentFork = session.version ? parseForkVersion(session.version) : null;
   const targetFork = parseForkVersion(VERSION);
   if (currentFork?.legacy && targetFork && !targetFork.legacy) {
@@ -375,9 +390,10 @@ export async function startNativeNodeUpdate(
       VERSION,
       true,
       check,
+      force,
     );
   }
-  const result = await dispatchPackage(context, session, targetVersion, check);
+  const result = await dispatchPackage(context, session, targetVersion, check, force);
   accepted(result);
   if (
     targetVersion !== VERSION &&
@@ -407,6 +423,7 @@ function finishNativeCompatibilityUpdate(
   desired: string,
   refreshAlreadyRequested: boolean,
   check?: () => void,
+  force = false,
 ) {
   let activeRequestId = requestId;
   const pending = (async () => {
@@ -439,7 +456,13 @@ function finishNativeCompatibilityUpdate(
     if (!canRequestNodeUpdate(context.nodeRegistry, current)) {
       throw new Error("The refreshed device no longer supports native updates.");
     }
-    const id = await dispatchPackage(context, current, desired, check);
+    const id = await dispatchPackage(
+      context,
+      current,
+      desired,
+      check,
+      force && current.version === desired,
+    );
     if (check) return waitForPackage(context, current, id);
     return undefined;
   })();
@@ -705,6 +728,15 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
     const nodeId = params.nodeId.trim();
     await respondUnavailableOnThrow(respond, async () => {
       const authz = resolveDeviceManagementAuthz(client, nodeId);
+      if (params.force && !authz.isAdminCaller) {
+        context.logGateway.warn(`node force update denied node=${nodeId} reason=admin-required`);
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, "Only an admin can force a node update."),
+        );
+        return;
+      }
       if (deniesCrossDeviceManagement(authz)) {
         context.logGateway.warn(
           `node update denied node=${authz.normalizedTargetDeviceId} reason=device-ownership-mismatch`,
@@ -744,9 +776,50 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      await startNativeNodeUpdate(context, session, (requestId) => {
-        respond(true, { nodeId, requestId }, undefined);
-      });
+      if (params.force && session.version !== VERSION) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            "Force update only reinstalls the Gateway version the device already runs. Use Update instead.",
+          ),
+        );
+        return;
+      }
+      if (params.force) {
+        const proof = await getNodeWorkerSupervisorTransport(context.nodeRegistry).getCurrentNode(
+          nodeId,
+        );
+        const managed =
+          proof?.connId === session.connId && proof.workerHost.persona?.workerType === "managed";
+        const capable =
+          managed &&
+          (proof.workerHost.forceReinstall === true ||
+            canRequestNodeLauncherRefresh(context.nodeRegistry, session));
+        if (!capable) {
+          respond(
+            false,
+            undefined,
+            errorShape(
+              ErrorCodes.INVALID_REQUEST,
+              managed
+                ? `This device cannot reinstall its current version or refresh its launcher from here. ${UPDATE_BY_HAND}`
+                : "Force update needs a connected managed node that has reported its runner inventory.",
+            ),
+          );
+          return;
+        }
+      }
+      await startNativeNodeUpdate(
+        context,
+        session,
+        (requestId) => {
+          respond(true, { nodeId, requestId }, undefined);
+        },
+        undefined,
+        { force: params.force === true },
+      );
     });
   },
 };

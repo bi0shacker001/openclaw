@@ -62,6 +62,7 @@ export function nodeCatalogState(): ReturnType<typeof collectNodeCatalogRuntimeS
   return {
     sessionHostNodeIds: new Set<string>(),
     deviceFolderNodeIds: new Set<string>(),
+    forceReinstallNodeIds: new Set<string>(),
     issuesByNodeId: new Map(),
     workerSlotsByNodeId: new Map(),
     workerBundleByNodeId: new Map(),

@@ -198,6 +198,7 @@ export function collectNodeRunnerCatalogState(params: {
   const sessionHostNodeIds = new Set<string>();
   const deviceFolderNodeIds = new Set<string>();
   const managedAgentByNodeId = new Map<string, string>();
+  const forceReinstallNodeIds = new Set<string>();
   const requesterProcessStopByNodeId = new Map<string, boolean>();
   const issuesByNodeId = new Map<string, NodeRunnerInventoryIssue[]>();
   const workerSlotsByNodeId = new Map<string, NodeWorkerCapacitySnapshot>();
@@ -213,6 +214,7 @@ export function collectNodeRunnerCatalogState(params: {
       sessionHostNodeIds.add(node.nodeId);
       if (proof.workerHost.persona?.workerType === "managed") {
         managedAgentByNodeId.set(node.nodeId, proof.workerHost.persona.agentId);
+        if (proof.workerHost.forceReinstall === true) forceReinstallNodeIds.add(node.nodeId);
       }
       const installed = state.bundleStatusByConn.get(node.connId);
       requesterProcessStopByNodeId.set(
@@ -247,6 +249,7 @@ export function collectNodeRunnerCatalogState(params: {
   }
   return {
     managedAgentByNodeId,
+    forceReinstallNodeIds,
     sessionHostNodeIds,
     deviceFolderNodeIds,
     requesterProcessStopByNodeId,

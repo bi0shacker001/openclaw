@@ -383,9 +383,17 @@ function InventoryEntry(props: {
       case "failed":
         return t("devices.inventory.updateFailed");
       default:
-        return t("devices.inventory.updateAvailable");
+        return props.entry.node?.updateSupported
+          ? t("devices.inventory.updateAvailable")
+          : t("devices.inventory.updateCurrent");
     }
   };
+  const canForceUpdate = () =>
+    props.devices.canAdmin &&
+    props.devices.canManagePairing &&
+    props.devices.connected &&
+    props.entry.node?.connected === true &&
+    props.entry.node.forceUpdateSupported === true;
   const managedAccess = () => ({
     connected: props.devices.connected,
     canAdmin: props.devices.canAdmin,
@@ -563,14 +571,20 @@ function InventoryEntry(props: {
             </Show>
           </DeviceFact>
         </Show>
-        <Show when={props.entry.node?.updateSupported || updateStatus()}>
+        <Show
+          when={
+            props.entry.node?.updateSupported ||
+            props.entry.node?.forceUpdateSupported ||
+            updateStatus()
+          }
+        >
           <DeviceFact label={t("devices.inventory.nodeUpdate")}>
             <div role="status">
               {updateLabel()}
               <Show
                 when={
                   updateStatus()?.targetVersion ??
-                  (canUpdate() ? props.devices.gatewayVersion : undefined)
+                  (canUpdate() || canForceUpdate() ? props.devices.gatewayVersion : undefined)
                 }
               >
                 {(version) => (
@@ -589,6 +603,24 @@ function InventoryEntry(props: {
               >
                 {t("devices.inventory.updateNode")}
               </button>
+            </Show>
+            <Show when={canForceUpdate() && !updating() && props.devices.gatewayVersion}>
+              {(version) => (
+                <>
+                  <button
+                    class="btn btn--sm"
+                    type="button"
+                    disabled={props.devices.inventorySaving}
+                    aria-label={t("devices.inventory.forceUpdateNodeName", {
+                      name: props.entry.name,
+                    })}
+                    onClick={() => props.devices.onNodeUpdate(props.entry.id, { force: true })}
+                  >
+                    {t("devices.inventory.forceUpdateNode")}
+                  </button>
+                  <div>{t("devices.inventory.forceUpdateHint", { version: version() })}</div>
+                </>
+              )}
             </Show>
           </DeviceFact>
         </Show>

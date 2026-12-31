@@ -98,6 +98,8 @@ export function requestNodeHostLauncherRestart(params: {
   requestId?: string;
   /** Explicit same-version source transition (null selects the qualified package). */
   devSource?: ForkDevSourcePin | null;
+  /** Activate a freshly installed copy of the running version; needs `requestId`. */
+  force?: true;
 }): Promise<void> {
   return requestLauncherReply(
     { type: "openclaw.node.restart", ...params },
@@ -109,6 +111,8 @@ export type NodeUpdateOutcome = {
   requestId: string;
   version: string;
   error?: string;
+  /** The launcher put the previous runtime back after this update failed to start. */
+  restored?: true;
   devSource?: ForkDevSourcePin | null;
 };
 
@@ -136,6 +140,7 @@ export function onNodeHostLauncherUpdateOutcome(
         version: message.version,
         ...(devSource !== undefined ? { devSource } : {}),
         ...(typeof message.error === "string" ? { error: message.error } : {}),
+        ...(message.restored === true ? { restored: true as const } : {}),
       });
     }
   });
@@ -191,6 +196,10 @@ function requestLauncherReply(request: object, responseType: string): Promise<vo
 
 export function supportsNodeHostLauncherSourceTransition(): boolean {
   return isNodeHostLauncherChild() && process.env.OPENCLAW_NODE_SOURCE_TRANSITION_V1 === "1";
+}
+
+export function supportsNodeHostLauncherForceReinstall(): boolean {
+  return isNodeHostLauncherChild() && process.env.OPENCLAW_NODE_FORCE_REINSTALL_V1 === "1";
 }
 
 export function supportsNodeHostLauncherRoleConversion(): boolean {

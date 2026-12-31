@@ -95,7 +95,11 @@ export const NodeRenameParamsSchema = closedObject({
   displayName: NonEmptyString,
 });
 
-export const NodeUpdateParamsSchema = closedObject({ nodeId: NonEmptyString });
+export const NodeUpdateParamsSchema = closedObject({
+  nodeId: NonEmptyString,
+  /** Administrator-requested reinstall of the exact Gateway version the node already reports. */
+  force: Type.Optional(Type.Literal(true)),
+});
 
 /** Latest known step of an update requested with `node.update`. */
 export const NodeUpdateStatusSchema = closedObject({

@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
     vi.fn<typeof import("./auto-update-compatibility.js").assertNodeRuntimeUpdateCompatible>(),
   launcherChild: vi.fn(() => true),
   launcherSource: vi.fn(() => true),
+  launcherForce: vi.fn(() => true),
   currentSource: vi.fn((): import("../infra/fork-dev.js").ForkDevSourcePin | null => null),
   restart: vi.fn<typeof import("./launcher-client.js").requestNodeHostLauncherRestart>(),
   exec: vi.fn<typeof import("../process/exec.js").runCommandWithTimeout>(),
@@ -66,6 +67,7 @@ vi.mock("./launcher-client.js", () => ({
   isNodeHostLauncherChild: mocks.launcherChild,
   requestNodeHostLauncherRestart: mocks.restart,
   supportsNodeHostLauncherSourceTransition: mocks.launcherSource,
+  supportsNodeHostLauncherForceReinstall: mocks.launcherForce,
 }));
 
 const HOUR = 60 * 60_000;
@@ -145,6 +147,7 @@ function holdStage(stage: "download" | "preflight" | "idle", host: ReturnType<ty
 beforeEach(() => {
   mocks.currentSource.mockReturnValue(null);
   mocks.launcherSource.mockReturnValue(true);
+  mocks.launcherForce.mockReturnValue(true);
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-09-18T12:00:00Z"));
   vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", "");
@@ -625,6 +628,57 @@ describe("managed node update", () => {
     expect(mocks.prepare).toHaveBeenCalledWith(
       expect.objectContaining({ targetVersion: candidate.version }),
     );
+  });
+});
+
+describe("forced managed reinstall", () => {
+  it("installs a fresh copy of the running version and asks the launcher to activate it", async () => {
+    mocks.prepare.mockResolvedValue({ ...candidate, version: mocks.version });
+    const host = start(false, true);
+    const id = host.controller.request(mocks.version, undefined, true);
+    expect(id).toBeTypeOf("string");
+    await host.advance(0, { discover: 0, prepare: 1, restart: 1 });
+    expect(mocks.prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ targetVersion: mocks.version, reinstall: true }),
+    );
+    expect(mocks.restart).toHaveBeenCalledWith(
+      expect.objectContaining({ version: mocks.version, requestId: id, force: true }),
+    );
+  });
+
+  it("leaves an ordinary same-version request as already current", async () => {
+    const host = start(false, true);
+    expect(host.controller.request(mocks.version)).toBeTypeOf("string");
+    await host.advance(0, { discover: 0, prepare: 0, restart: 0 });
+    expect(host.statuses().at(-1)).toMatchObject({ phase: "done", targetVersion: mocks.version });
+  });
+
+  it("fails without installing when the launcher cannot activate a reinstall", async () => {
+    mocks.launcherForce.mockReturnValue(false);
+    const host = start(false, true);
+    expect(host.controller.request(mocks.version, undefined, true)).toBeTypeOf("string");
+    await host.advance(0, { prepare: 0, restart: 0 });
+    expect(host.statuses().at(-1)).toMatchObject({
+      phase: "failed",
+      reason: expect.stringContaining("Refresh the native node launcher"),
+    });
+    expect(mocks.prepare).not.toHaveBeenCalled();
+  });
+
+  it.each(["2026.9.18", "2026.9.16"])(
+    "never forces version %s that is not the running one",
+    (v) => {
+      const host = start(false, true);
+      expect(host.controller.request(v, undefined, true)).toBeUndefined();
+      expect(mocks.prepare).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not join an ordinary request with a forced one", () => {
+    mocks.prepare.mockResolvedValue({ ...candidate, version: mocks.version });
+    const host = start(true, true);
+    expect(host.controller.request(mocks.version)).toBeTypeOf("string");
+    expect(host.controller.request(mocks.version, undefined, true)).toBeUndefined();
   });
 });
 

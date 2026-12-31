@@ -639,17 +639,18 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
   }
 
   let updatingNodeState: DevicesState | undefined;
-  function requestNodeUpdate(nodeId: string) {
+  function requestNodeUpdate(nodeId: string, options?: { force: true }) {
     const state = dataState;
     const client = state.client;
     const node = state.nodes.find((entry) => entry.nodeId === nodeId);
+    const force = options?.force === true;
     if (
       !canAdmin ||
       !canManagePairing ||
       !gatewayBinding.connected ||
       !client ||
       !node?.connected ||
-      !node.updateSupported ||
+      !(force ? node.forceUpdateSupported : node.updateSupported) ||
       (node.updateStatus && !["done", "failed"].includes(node.updateStatus.phase)) ||
       updatingNodeState === state
     ) {
@@ -660,7 +661,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       runPageTask(async (current) => {
         try {
           current.devicesError = null;
-          await client.request("node.update", { nodeId });
+          await client.request("node.update", force ? { nodeId, force: true } : { nodeId });
           if (dataState === current && current.client === client) {
             await loadNodes(current, { quiet: true });
           }
