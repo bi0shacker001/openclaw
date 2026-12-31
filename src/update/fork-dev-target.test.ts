@@ -47,8 +47,8 @@ const pointer = "a".repeat(40);
 function mockQualification(sourceCommit: string, overrides: Record<string, unknown> = {}) {
   const fetch = vi.fn(async (url: string) =>
     Response.json(
-      url.endsWith("/ref/heads/omw/dev-qualified")
-        ? { ref: "refs/heads/omw/dev-qualified", object: { type: "commit", sha: pointer } }
+      url.endsWith("/ref/notes/omw/dev-qualified")
+        ? { ref: "refs/notes/omw/dev-qualified", object: { type: "commit", sha: pointer } }
         : {
             sha: pointer,
             message: JSON.stringify({
@@ -77,7 +77,7 @@ async function sourceFixture() {
   await fs.mkdir(repo);
   const git = async (cwd: string, ...args: string[]) =>
     (await exec("git", ["-C", cwd, "-c", "commit.gpgsign=false", ...args])).stdout.trim();
-  await git(repo, "init", "-q", "-b", "omw/develop");
+  await git(repo, "init", "-q", "-b", "develop");
   await git(repo, "config", "user.name", "OpenClaw test");
   await git(repo, "config", "user.email", "test@example.invalid");
   await fs.writeFile(
@@ -97,7 +97,7 @@ async function sourceFixture() {
   await git(repo, "commit", "--allow-empty", "-qm", "not qualified");
   const unqualified = await git(repo, "rev-parse", "HEAD");
   const checkout = path.join(root, "checkout");
-  await exec("git", ["clone", "-q", "--branch", "omw/develop", repo, checkout]);
+  await exec("git", ["clone", "-q", "--branch", "develop", repo, checkout]);
   await git(repo, "checkout", "-qb", "unrelated", qualified);
   await git(repo, "commit", "--allow-empty", "-qm", "not canonical");
   const unrelated = await git(repo, "rev-parse", "HEAD");
@@ -212,8 +212,8 @@ it("resolves the exact older admitted Dev source with a historical metadata pin"
       "fetch",
       vi.fn(async (url: string) =>
         Response.json(
-          url.endsWith("/ref/heads/omw/dev-qualified")
-            ? { ref: "refs/heads/omw/dev-qualified", object: { type: "commit", sha: head } }
+          url.endsWith("/ref/notes/omw/dev-qualified")
+            ? { ref: "refs/notes/omw/dev-qualified", object: { type: "commit", sha: head } }
             : url.includes("/compare/")
               ? { status: "ahead", merge_base_commit: { sha: pointer } }
               : {

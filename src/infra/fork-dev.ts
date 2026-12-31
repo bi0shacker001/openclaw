@@ -9,7 +9,8 @@ export function parseForkDevSourcePin(value: unknown): ForkDevSourcePin | null {
   return parseSourcePin(value);
 }
 
-export const FORK_DEV_METADATA_REF = "omw/dev-qualified";
+export const FORK_DEV_METADATA_REF = "notes/omw/dev-qualified";
+const LEGACY_METADATA_REF = "heads/omw/dev-qualified";
 const shaPattern = /^[0-9a-f]{40}$/u;
 const digestPattern = /^[0-9a-f]{64}$/u;
 
@@ -67,12 +68,29 @@ export async function readForkDevQualification(
     }
     return response.json();
   };
-  const ref = (await read(`/git/ref/heads/${FORK_DEV_METADATA_REF}`)) as {
+  // Read the non-branch metadata pointer first. During migration only, a
+  // missing canonical ref can be resolved via the original metadata branch.
+  let metadataRef = FORK_DEV_METADATA_REF;
+  let response = await fetch(base + `/git/ref/${metadataRef}`, {
+    signal: combined,
+    redirect: "error",
+  });
+  if (response.status === 404) {
+    metadataRef = LEGACY_METADATA_REF;
+    response = await fetch(base + `/git/ref/${metadataRef}`, {
+      signal: combined,
+      redirect: "error",
+    });
+  }
+  if (!response.ok) {
+    throw new Error(`Fork Dev qualification unavailable (HTTP ${response.status})`);
+  }
+  const ref = (await response.json()) as {
     ref?: string;
     object?: { type?: string; sha?: string };
   };
   if (
-    ref?.ref !== `refs/heads/${FORK_DEV_METADATA_REF}` ||
+    ref?.ref !== `refs/${metadataRef}` ||
     ref.object?.type !== "commit" ||
     typeof ref.object.sha !== "string" ||
     !shaPattern.test(ref.object.sha)

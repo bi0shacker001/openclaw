@@ -12,7 +12,7 @@ export function usesForkFeed(): boolean {
 
 export const FORK_REPOSITORY = "bi0shacker001/openclaw";
 export const FORK_GIT_SOURCE = `https://github.com/${FORK_REPOSITORY}.git`;
-export const FORK_DEV_BRANCH = "omw/develop";
+export const FORK_DEV_BRANCH = "develop";
 export type ForkPackageChannel = "stable" | "beta";
 
 type ForkReleaseRecord = {

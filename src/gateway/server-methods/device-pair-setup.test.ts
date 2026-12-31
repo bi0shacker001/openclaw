@@ -485,9 +485,9 @@ describe("device.pair.setupCode", () => {
     const metadata = "a".repeat(40);
     const source = "b".repeat(40);
     mockHttp.intercept({
-      url: "https://api.github.com/repos/bi0shacker001/openclaw/git/ref/heads/omw/dev-qualified",
+      url: "https://api.github.com/repos/bi0shacker001/openclaw/git/ref/notes/omw/dev-qualified",
       reply: {
-        json: { ref: "refs/heads/omw/dev-qualified", object: { type: "commit", sha: metadata } },
+        json: { ref: "refs/notes/omw/dev-qualified", object: { type: "commit", sha: metadata } },
       },
     });
     mockHttp.intercept({

@@ -74,7 +74,7 @@ change after eleven
 cd ..
 git clone -q fork runner
 cd runner
-git switch -qc omw/develop
+git switch -qc develop
 change same five
 change covered final
 change reviewed fork-reviewed
@@ -88,7 +88,7 @@ fork=$(change shared fork)
 git push -q origin HEAD
 cd ..
 # Same fetch as native action: exact shallow tip, then ancestry only, without unrelated tags/refs.
-git clone -q --depth=1 --no-tags --branch omw/develop "file://$tmp/fork" runner-shallow
+git clone -q --depth=1 --no-tags --branch develop "file://$tmp/fork" runner-shallow
 cd runner-shallow
 git checkout -q --detach
 test "$(git rev-parse --is-shallow-repository)" = true
@@ -109,7 +109,7 @@ sync_run() {
 }
 if python3 -I - "$base" "$tmp/upstream" 2026.12.24-nightly.1 < "$tmp/trusted.py" 2>../bad; then exit 1; fi
 grep -q "Expected an official beta" ../bad
-state() { git --git-dir=../fork log -1 --format=%B omw/sync-state; }
+state() { git --git-dir=../fork log -1 --format=%B refs/notes/omw/sync-state; }
 sync_run
 test "$(cat shared)" = fork
 test "$(cat independent)" = four
@@ -141,11 +141,18 @@ assert builds==subprocess.check_output(["git","rev-list","--reverse",base+"..HEA
 assert r[m] in builds
 assert builds[0]==r[first] and builds[-1]==s["tip"]
 ' "$conflict" "$dependent" "$special" "$workflow" "$same" "$empty" "$merge" "$first" "$fork" "$covered" "$removed" "$reviewed" "$backport" "$original" "$whitespace"
-test -z "$(git --git-dir=../fork ls-tree omw/sync-state)"
+test -z "$(git --git-dir=../fork ls-tree refs/notes/omw/sync-state)"
+# Migrate an existing checkpoint without rewriting or deleting legacy history.
+checkpoint=$(git --git-dir=../fork rev-parse refs/notes/omw/sync-state)
+git --git-dir=../fork update-ref refs/heads/omw/sync-state "$checkpoint"
+git --git-dir=../fork update-ref -d refs/notes/omw/sync-state "$checkpoint"
+sync_run
+test "$(git --git-dir=../fork rev-parse refs/notes/omw/sync-state)" = "$checkpoint"
+test "$(git --git-dir=../fork rev-parse refs/heads/omw/sync-state)" = "$checkpoint"
 python3 - "$tmp/trusted.py" "$renamed" "$backport" "$base" <<'PYTEST'
 import json,runpy,subprocess,sys
 scope=runpy.run_path(sys.argv[1]); judge=scope["already_at_upstream_tip"]
-state=json.loads(subprocess.check_output(["git","--git-dir=../fork","log","-1","--format=%B","omw/sync-state"],text=True))
+state=json.loads(subprocess.check_output(["git","--git-dir=../fork","log","-1","--format=%B","refs/notes/omw/sync-state"],text=True))
 sha=sys.argv[2]; parents=subprocess.check_output(["git","show","-s","--format=%P",sha],text=True).split()
 assert judge(sha,parents,state["upstream"])
 backport,not_ancestor=sys.argv[3:]; parents=subprocess.check_output(["git","show","-s","--format=%P",backport],text=True).split()
@@ -160,7 +167,7 @@ test "$before" = "$(state)"
 GIT_COMMITTER_EMAIL=41898282+github-actions[bot]@users.noreply.github.com git commit -q --allow-empty -m "untrusted upstream marker" --trailer "Upstream-Resolved: $conflict"
 git commit -q --allow-empty -m "Reviewed divergent compatible implementation (fixture)" --trailer "Upstream-Resolved: $reviewed" --trailer "Upstream-Resolved: 1111111111111111111111111111111111111111"
 reviewCommit=$(git rev-parse HEAD)
-git push -q origin HEAD:omw/develop
+git push -q origin HEAD:develop
 sync_run
 test "$(cat reviewed)" = fork-reviewed
 test "$(cat backport)" = fork-backport
@@ -169,7 +176,7 @@ state | python3 -c 'import json,sys;s=json.load(sys.stdin);c,r,review=sys.argv[1
 mkdir -p .github/workflows
 change .github/workflows/test.yml ten
 change shared two
-git push -q origin HEAD:omw/develop
+git push -q origin HEAD:develop
 sync_run
 test "$(cat shared)" = three
 test -z "$(git status --porcelain)"
@@ -189,12 +196,12 @@ sync_run
 test "$(cat resolution)" = resolved
 git log --format=%B | grep -F "$resolved"
 before=$(state)
-git clone -q -b omw/develop ../fork ../other
+git clone -q -b develop ../fork ../other
 (cd ../other && change race winner && git push -q)
 (cd ../upstream && change race2 loser)
 if sync_run 2>../race.log; then exit 1; fi
 grep -F "atomic push failed" ../race.log || { cat ../race.log; exit 1; }
 test "$before" = "$(state)"
-test "$(git --git-dir=../fork show omw/develop:race)" = winner
+test "$(git --git-dir=../fork show develop:race)" = winner
 test ! -s "$GITHUB_OUTPUT"
 echo PASS
