@@ -9,6 +9,7 @@ import {
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../infra/node-runner-inventory.js";
 import { VERSION } from "../../version.js";
 import { updateNodeRunnerInventory } from "../node-registry-private.js";
+import { clearRemovedNodeRuntimeState } from "../node-runtime-state.js";
 import { createClient } from "./devices.test-support.js";
 import { NodeEventHarness } from "./nodes.event.test-support.js";
 import { invokeNodeRequest } from "./nodes.invoke.test-support.js";
@@ -124,6 +125,39 @@ it("creates the native exact bundle profile only on managed commit, never overwr
   expect(conflict).toEqual(before);
 });
 
+async function requestConversion(
+  h: NodeEventHarness,
+  client: ReturnType<NodeEventHarness["register"]>,
+  mode: "ordinary" | "managed",
+) {
+  const send = vi.spyOn(client.socket, "send");
+  send.mockClear();
+  const pending = invokeNodeRequest(
+    nodeRoleConversionHandlers["node.role.convert"]!,
+    h.context,
+    createClient(["operator.admin"]),
+    "node.role.convert",
+    { nodeId, agentId: "fixture", profileId: "managed-fixture", mode },
+  );
+  await vi.waitFor(() => expect(send).toHaveBeenCalled());
+  const frame = send.mock.calls
+    .map(([raw]) => JSON.parse(String(raw)))
+    .find((frame) => frame.event === "node.invoke.request");
+  const payload = expectDefined(frame, "actual native role request").payload;
+  expect(payload.command).toBe(NODE_ROLE_CONVERT_COMMAND);
+  const requestId = JSON.parse(payload.paramsJSON).requestId;
+  h.nodeRegistry.handleInvokeResult({
+    id: payload.id,
+    nodeId,
+    connId: client.connId,
+    ok: true,
+    payloadJSON: JSON.stringify({ requestId }),
+  });
+  await pending;
+  expect(readNodeRoleConversionStatus(h.nodeRegistry, nodeId)?.phase).toBe("restarting");
+  return requestId;
+}
+
 it("only commits the exact new authenticated node binding once, and demotes after its own reconnect", async () => {
   const h = new NodeEventHarness();
   let config: OpenClawConfig = { agents: { entries: { fixture: {}, other: {} } } };
@@ -137,34 +171,8 @@ it("only commits the exact new authenticated node binding once, and demotes afte
   const current = h.register("old", nodeId, "node-host", "linux", {
     commands: [NODE_ROLE_CONVERT_COMMAND],
   });
-  const request = async (client: typeof current, mode: "ordinary" | "managed") => {
-    const send = vi.spyOn(client.socket, "send");
-    send.mockClear();
-    const pending = invokeNodeRequest(
-      nodeRoleConversionHandlers["node.role.convert"]!,
-      h.context,
-      createClient(["operator.admin"]),
-      "node.role.convert",
-      { nodeId, agentId: "fixture", profileId: "managed-fixture", mode },
-    );
-    await vi.waitFor(() => expect(send).toHaveBeenCalled());
-    const frame = send.mock.calls
-      .map(([raw]) => JSON.parse(String(raw)))
-      .find((frame) => frame.event === "node.invoke.request");
-    const payload = expectDefined(frame, "actual native role request").payload;
-    expect(payload.command).toBe(NODE_ROLE_CONVERT_COMMAND);
-    const requestId = JSON.parse(payload.paramsJSON).requestId;
-    h.nodeRegistry.handleInvokeResult({
-      id: payload.id,
-      nodeId,
-      connId: client.connId,
-      ok: true,
-      payloadJSON: JSON.stringify({ requestId }),
-    });
-    await pending;
-    expect(readNodeRoleConversionStatus(h.nodeRegistry, nodeId)?.phase).toBe("restarting");
-    return requestId;
-  };
+  const request = (client: typeof current, mode: "ordinary" | "managed") =>
+    requestConversion(h, client, mode);
   const requestId = await request(current, "managed");
   expect(config.cloudWorkers?.requiredAgentDevices).toBeUndefined();
   await h.send(current, { requestId, mode: "managed", agentId: "fixture" }, "node.role.status");
@@ -234,6 +242,33 @@ it("only commits the exact new authenticated node binding once, and demotes afte
   await h.send(recovered, { requestId: orphanDemote, mode: "ordinary" }, "node.role.status");
   expect(readNodeRoleConversionStatus(h.nodeRegistry, nodeId)?.phase).toBe("done");
   expect(configMutation).toHaveBeenCalledTimes(2);
+});
+
+it("ends a pending conversion when the node pairing is revoked so the re-paired node can convert", async () => {
+  const h = new NodeEventHarness();
+  const config: OpenClawConfig = { agents: { entries: { fixture: {} } } };
+  Object.assign(h.context, { getRuntimeConfig: () => config });
+  configMutation.mockClear();
+  const old = h.register("old", nodeId, "node-host", "linux", {
+    commands: [NODE_ROLE_CONVERT_COMMAND],
+  });
+  const stale = await requestConversion(h, old, "managed");
+  clearRemovedNodeRuntimeState({ nodeId, context: h.context });
+  h.nodeRegistry.unregister("old");
+  expect(readNodeRoleConversionStatus(h.nodeRegistry, nodeId)).toBeUndefined();
+  h.binding = { ...h.binding, generation: "generation-2" };
+  const repaired = h.register("repaired", nodeId, "node-host", "linux", {
+    commands: [NODE_ROLE_CONVERT_COMMAND],
+  });
+  await h.send(
+    repaired,
+    { requestId: stale, mode: "managed", agentId: "fixture" },
+    "node.role.status",
+  );
+  expect(readNodeRoleConversionStatus(h.nodeRegistry, nodeId)).toBeUndefined();
+  const fresh = await requestConversion(h, repaired, "managed");
+  expect(fresh).not.toBe(stale);
+  expect(configMutation).not.toHaveBeenCalled();
 });
 
 it.each(["success", "wrong version", "changed pairing", "update refused", "missing command"])(

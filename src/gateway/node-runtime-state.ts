@@ -4,6 +4,7 @@ import { removeRemoteNodeInfo } from "../skills/runtime/remote.js";
 import { clearNodePendingWork } from "./node-pending-work.js";
 import { setNodeUpdateStatus } from "./node-registry-private.js";
 import type { NodeRegistry } from "./node-registry.js";
+import { clearNodeRoleConversion } from "./node-role-conversion-state.js";
 import { invalidateNodeWakeState } from "./node-wake-state.js";
 import {
   isSameOpenClawIdTunnelPrincipal,
@@ -183,6 +184,7 @@ export function clearRemovedNodeRuntimeState(params: {
   pendingNodeActionsById.delete(params.nodeId);
   clearNodePendingWork(params.nodeId);
   invalidateNodeWakeState(params.nodeId);
+  clearNodeRoleConversion(params.context.nodeRegistry, params.nodeId);
   setNodeUpdateStatus(params.context.nodeRegistry, params.nodeId, undefined);
   params.context.nodeRegistry.updateSurface(params.nodeId, {
     caps: [],

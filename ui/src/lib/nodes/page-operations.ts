@@ -189,6 +189,7 @@ async function loadInventory(
 async function runDeviceMutation<T>(
   state: InventoryState,
   mutate: (client: GatewayRequestClient) => Promise<T>,
+  opts?: { reloadNodes?: boolean },
 ): Promise<T | null> {
   const client = state.client;
   if (!client || !state.connected) {
@@ -198,7 +199,10 @@ async function runDeviceMutation<T>(
   try {
     const result = await mutate(client);
     if (isCurrentNodesRequest(state, client, generation)) {
-      await loadDevices(state);
+      await Promise.all([
+        loadDevices(state),
+        opts?.reloadNodes ? loadNodes(state, { quiet: true }) : undefined,
+      ]);
     }
     return result;
   } catch (err) {
@@ -393,48 +397,56 @@ export async function rotateDeviceToken(
   state: InventoryState,
   params: { deviceId: string; gatewayUrl: string; role: string; scopes?: string[] },
 ): Promise<RotatedDeviceTokenOutcome | null> {
-  return runDeviceMutation(state, async (client) => {
-    const { gatewayUrl, ...requestParams } = params;
-    const res = await client.request<{
-      token?: string;
-      role?: string;
-      deviceId?: string;
-      scopes?: Array<string>;
-      tokenDelivery?: string;
-    }>("device.token.rotate", requestParams);
-    const outcome = classifyRotationOutcome(res, requestParams);
-    if (outcome.delivery === "in-band") {
-      const identity = await loadOrCreateDeviceIdentity();
-      if (res.deviceId === identity.deviceId || requestParams.deviceId === identity.deviceId) {
-        storeDeviceAuthToken({
-          deviceId: identity.deviceId,
-          gatewayUrl,
-          role: requestParams.role,
-          token: outcome.token,
-          scopes: res.scopes ?? requestParams.scopes ?? [],
-        });
+  return runDeviceMutation(
+    state,
+    async (client) => {
+      const { gatewayUrl, ...requestParams } = params;
+      const res = await client.request<{
+        token?: string;
+        role?: string;
+        deviceId?: string;
+        scopes?: Array<string>;
+        tokenDelivery?: string;
+      }>("device.token.rotate", requestParams);
+      const outcome = classifyRotationOutcome(res, requestParams);
+      if (outcome.delivery === "in-band") {
+        const identity = await loadOrCreateDeviceIdentity();
+        if (res.deviceId === identity.deviceId || requestParams.deviceId === identity.deviceId) {
+          storeDeviceAuthToken({
+            deviceId: identity.deviceId,
+            gatewayUrl,
+            role: requestParams.role,
+            token: outcome.token,
+            scopes: res.scopes ?? requestParams.scopes ?? [],
+          });
+        }
       }
-    }
-    return outcome;
-  });
+      return outcome;
+    },
+    { reloadNodes: params.role === "node" },
+  );
 }
 
 export async function revokeDeviceToken(
   state: InventoryState,
   params: { deviceId: string; gatewayUrl: string; role: string },
 ) {
-  await runDeviceMutation(state, async (client) => {
-    const { gatewayUrl, ...requestParams } = params;
-    await client.request("device.token.revoke", requestParams);
-    const identity = await loadOrCreateDeviceIdentity();
-    if (requestParams.deviceId === identity.deviceId) {
-      clearDeviceAuthToken({
-        deviceId: identity.deviceId,
-        gatewayUrl,
-        role: requestParams.role,
-      });
-    }
-  });
+  await runDeviceMutation(
+    state,
+    async (client) => {
+      const { gatewayUrl, ...requestParams } = params;
+      await client.request("device.token.revoke", requestParams);
+      const identity = await loadOrCreateDeviceIdentity();
+      if (requestParams.deviceId === identity.deviceId) {
+        clearDeviceAuthToken({
+          deviceId: identity.deviceId,
+          gatewayUrl,
+          role: requestParams.role,
+        });
+      }
+    },
+    { reloadNodes: params.role === "node" },
+  );
 }
 
 function resolveExecApprovalsRpc(
