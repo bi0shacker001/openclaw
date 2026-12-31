@@ -30,14 +30,23 @@ export function releaseRevision({ channel, target, upstream, version, cwd = proc
     throw new Error("Release source must descend from the exact upstream release tag");
   }
   const range = `${upstream}..${target}`;
-  // A linear, upstream-based release branch makes the difference an unambiguous
-  // count of our changes. Never count sync cherry-picks or merged upstream history.
-  if (git("rev-list", "--merges", range)) {
-    throw new Error("Release additions must be linear; merge commits make the revision ambiguous");
+  // Advancing to the next upstream release may merge that exact upstream
+  // history into the existing fork branch. Count the fork's integration merge,
+  // but not any upstream commits. Reject merges of other histories.
+  const merges = git("rev-list", "--merges", "--parents", range);
+  for (const merge of merges.split("\n").filter(Boolean)) {
+    const [, , ...incoming] = merge.split(" ");
+    for (const parent of incoming) {
+      try {
+        git("merge-base", "--is-ancestor", parent, upstream);
+      } catch {
+        throw new Error("Release merge commits may only merge ancestors of the selected upstream tag");
+      }
+    }
   }
   const messages = git("log", "--format=%B", range);
   if (/^(?:Upstream-Commit:|\(cherry picked from commit [0-9a-f]{40}\))/mu.test(messages)) {
-    throw new Error("Release additions contain upstream/cherry-pick provenance; rebase onto the release tag");
+    throw new Error("Release additions contain upstream/cherry-pick provenance; integrate the exact release tag without upstream cherry-picks");
   }
   const revision = Number(git("rev-list", "--count", range));
   if (!Number.isSafeInteger(revision) || revision < 1) {
