@@ -62,7 +62,7 @@ export function canUpgradeForConversion(registry: object, session: NodeSession) 
     !!session.version &&
     !!session.pairingIdentity &&
     !!session.pairingGeneration &&
-    !session.declaredCommands.includes(NODE_ROLE_CONVERT_COMMAND) &&
+    !session.sessionCommandsCeiling?.includes(NODE_ROLE_CONVERT_COMMAND) &&
     (compareOpenClawReleaseVersions(session.version, VERSION) ?? 0) < 0 &&
     canRequestNodeUpdate(registry, session)
   );

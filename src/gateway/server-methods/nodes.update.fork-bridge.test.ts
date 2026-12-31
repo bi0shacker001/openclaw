@@ -113,7 +113,11 @@ it("the same Devices update drives actual legacy carrier, same-pairing launcher 
   );
   const staged = h.register("carrier", "node-1", "node-host", "linux", {
     version: carrier,
-    commands: [NODE_UPDATE_COMMAND, NODE_ROLE_CONVERT_COMMAND, NODE_LAUNCHER_REFRESH_COMMAND],
+    sessionCommandsCeiling: [
+      NODE_UPDATE_COMMAND,
+      NODE_ROLE_CONVERT_COMMAND,
+      NODE_LAUNCHER_REFRESH_COMMAND,
+    ],
   });
   const refresh = await prepare(staged, NODE_LAUNCHER_REFRESH_COMMAND)();
   const refreshId = JSON.parse(refresh.paramsJSON).requestId;
@@ -126,7 +130,7 @@ it("the same Devices update drives actual legacy carrier, same-pairing launcher 
   });
   const refreshed = h.register("refreshed", "node-1", "node-host", "linux", {
     version: carrier,
-    commands: [NODE_UPDATE_COMMAND, NODE_ROLE_CONVERT_COMMAND],
+    sessionCommandsCeiling: [NODE_UPDATE_COMMAND, NODE_ROLE_CONVERT_COMMAND],
   });
   const final = await prepare(refreshed, NODE_UPDATE_COMMAND)();
   expect(JSON.parse(final.paramsJSON)).toEqual({ targetVersion: modern });
