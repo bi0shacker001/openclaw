@@ -22,8 +22,16 @@ export type ManagedNodeVersionRequest = {
   timeoutMs?: number;
 };
 
+/** The authenticated pairing of the node to update; a stale node has no worker host proof yet. */
+type ManagedNodeTarget = Pick<
+  NodeWorkerSupervisorNodeProof,
+  "nodeId" | "connId" | "pairingIdentity" | "pairingGeneration"
+> & { workerHost?: NodeWorkerSupervisorNodeProof["workerHost"] };
+
 type ManagedNodeVersionDeps = {
   getProof: (nodeId: string) => Promise<NodeWorkerSupervisorNodeProof | undefined>;
+  /** The connected node whose runner reports `update-required`, so it cannot yet prove its persona. */
+  getStaleNode?: (nodeId: string) => Promise<ManagedNodeTarget | undefined>;
   readVersion: (nodeId: string, connId: string) => string | undefined;
   canRequestUpdate: (nodeId: string) => boolean;
   resolveCompatibilityBridge?: (signal?: AbortSignal) => Promise<string>;
@@ -52,15 +60,12 @@ function isExactManagedNode(
   );
 }
 
-function isSameAuthority(
-  before: NodeWorkerSupervisorNodeProof,
-  after: NodeWorkerSupervisorNodeProof,
-): boolean {
+function isSameAuthority(before: ManagedNodeTarget, after: NodeWorkerSupervisorNodeProof): boolean {
   return (
     before.nodeId === after.nodeId &&
     before.pairingIdentity === after.pairingIdentity &&
     before.pairingGeneration === after.pairingGeneration &&
-    isDeepStrictEqual(before.workerHost.persona, after.workerHost.persona)
+    (!before.workerHost || isDeepStrictEqual(before.workerHost.persona, after.workerHost.persona))
   );
 }
 
@@ -93,13 +98,10 @@ function parseRequestId(payloadJSON: string | null | undefined): string | undefi
  * outlives the caller that started it; every caller still revalidates its own authority.
  */
 export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
-  const attempts = new Map<
-    string,
-    { proof: NodeWorkerSupervisorNodeProof; promise: Promise<void> }
-  >();
+  const attempts = new Map<string, { proof: ManagedNodeTarget; promise: Promise<void> }>();
 
   const waitForUpdate = async (
-    proof: NodeWorkerSupervisorNodeProof,
+    proof: ManagedNodeTarget,
     request: ManagedNodeVersionRequest,
     requestId: string,
     requiresSourceReceipt: boolean,
@@ -178,7 +180,7 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
   };
 
   const runSingleUpdate = async (
-    proof: NodeWorkerSupervisorNodeProof,
+    proof: ManagedNodeTarget,
     request: ManagedNodeVersionRequest,
   ): Promise<void> => {
     if (!deps.canRequestUpdate(proof.nodeId)) {
@@ -221,7 +223,7 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
   };
 
   const runAttempt = async (
-    proof: NodeWorkerSupervisorNodeProof,
+    proof: ManagedNodeTarget,
     request: ManagedNodeVersionRequest,
   ): Promise<void> => {
     // Old managed nodes cannot parse the new full upstream beta name. Do the one
@@ -230,7 +232,7 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
     const currentVersion = deps.readVersion(proof.nodeId, proof.connId);
     const currentFork = currentVersion ? parseForkVersion(currentVersion) : null;
     const targetFork = parseForkVersion(request.targetVersion);
-    let live = proof;
+    let live: ManagedNodeTarget = proof;
     if (currentFork?.legacy && targetFork && !targetFork.legacy) {
       if (!deps.resolveCompatibilityBridge) {
         throw new RequiredWorkerProfileError(
@@ -293,22 +295,31 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
         );
       }
     } else {
-      if (!current) {
+      // A node on an older release cannot declare its persona, so the Gateway's own binding
+      // names it; the exact persona is verified once it reconnects on the target version.
+      const target = current ?? (await deps.getStaleNode?.(request.nodeId));
+      request.assertCurrent();
+      if (!target) {
         throw new RequiredWorkerProfileError(
           `Managed node ${request.nodeId} is offline or has no current signed transport proof; no fallback.`,
         );
       }
-      if (!isExactManagedNode(current, request)) {
+      if (current && !isExactManagedNode(current, request)) {
         throw new RequiredWorkerProfileError(
           "Managed node identity or workspace mismatch; no fallback.",
         );
       }
-      if ([...attempts.values()].some((other) => other.proof.nodeId === current.nodeId)) {
+      if ([...attempts.values()].some((other) => other.proof.nodeId === target.nodeId)) {
         throw new RequiredWorkerProfileError(
           "A different update is already in progress for this managed node; no fallback.",
         );
       }
-      if (deps.readVersion(current.nodeId, current.connId) === request.targetVersion) {
+      if (!current && deps.readVersion(target.nodeId, target.connId) === request.targetVersion) {
+        throw new RequiredWorkerProfileError(
+          `Managed node ${request.nodeId} is on ${request.targetVersion} but its runner is outdated; refresh its native launcher from Devices. No fallback.`,
+        );
+      }
+      if (current && deps.readVersion(current.nodeId, current.connId) === request.targetVersion) {
         if (
           matchesRequestedSource(current, request) ||
           (request.devSource === null && current.workerHost.forkDevSource === undefined)
@@ -323,7 +334,7 @@ export function createManagedNodeVersionAligner(deps: ManagedNodeVersionDeps) {
           );
         }
       }
-      const started = { proof: current, promise: runAttempt(current, request) };
+      const started = { proof: target, promise: runAttempt(target, request) };
       attempt = started;
       attempts.set(key, started);
       const clear = () => {

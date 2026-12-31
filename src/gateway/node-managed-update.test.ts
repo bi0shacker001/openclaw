@@ -18,6 +18,7 @@ function createHarness(initial: { workerType?: "managed" | "persona" } = {}) {
   const initialPersona: Persona = { workerType: initial.workerType ?? "managed", ...persona };
   const node = {
     online: true,
+    stale: false,
     connId: "conn-1",
     version: OLD,
     pairingIdentity: "key-a",
@@ -43,8 +44,17 @@ function createHarness(initial: { workerType?: "managed" | "persona" } = {}) {
   const canRequestUpdate = vi.fn(() => true);
   const resolveCompatibilityBridge = vi.fn(async () => "2026.12.24-omw.33");
   const align = createManagedNodeVersionAligner({
+    getStaleNode: async () =>
+      node.online && node.stale
+        ? {
+            nodeId: NODE_ID,
+            connId: node.connId,
+            pairingIdentity: node.pairingIdentity,
+            pairingGeneration: node.pairingGeneration,
+          }
+        : undefined,
     getProof: async () =>
-      node.online
+      node.online && !node.stale
         ? createNodeWorkerBundleTestNode({
             nodeId: NODE_ID,
             connId: node.connId,
@@ -82,7 +92,7 @@ function createHarness(initial: { workerType?: "managed" | "persona" } = {}) {
     notify();
   };
   const reconnect = (patch: Partial<typeof node> = {}) => {
-    Object.assign(node, { connId: "conn-2", version: TARGET, ...patch });
+    Object.assign(node, { connId: "conn-2", version: TARGET, stale: false, ...patch });
     notify();
   };
   const done: NodeUpdateStatus = { requestId: "update-1", phase: "done", targetVersion: TARGET };
@@ -104,6 +114,38 @@ describe("managed node version alignment", () => {
     const h = createHarness();
     h.node.version = TARGET;
     await h.run();
+    expect(h.requestUpdate).not.toHaveBeenCalled();
+  });
+
+  it("updates a node whose old runner cannot prove its persona, then verifies the exact persona", async () => {
+    const h = createHarness();
+    h.node.stale = true;
+    const running = h.run();
+    await h.requestIssued;
+    expect(h.requestUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ nodeId: NODE_ID, connId: "conn-1", targetVersion: TARGET }),
+    );
+    h.setStatus({ requestId: "update-1", phase: "restarting", targetVersion: TARGET });
+    h.reconnect();
+    h.setStatus(h.done);
+    await expect(running).resolves.toBeUndefined();
+
+    const other = createHarness();
+    other.node.stale = true;
+    const mismatched = other.run();
+    await other.requestIssued;
+    other.reconnect({ persona: { workerType: "persona", ...persona } });
+    other.setStatus(other.done);
+    await expect(mismatched).rejects.toThrow(
+      /no longer the exact updated pairing and persona|changed/,
+    );
+  });
+
+  it("does not update a stale-runner node that is already on the Gateway version", async () => {
+    const h = createHarness();
+    h.node.stale = true;
+    h.node.version = TARGET;
+    await expect(h.run()).rejects.toThrow(/runner is outdated/);
     expect(h.requestUpdate).not.toHaveBeenCalled();
   });
 
