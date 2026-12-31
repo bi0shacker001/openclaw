@@ -2,10 +2,12 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
+  NODE_UPDATE_COMMAND,
   NODE_ROLE_CONVERT_COMMAND,
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
 } from "../../infra/node-commands.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../infra/node-runner-inventory.js";
+import { VERSION } from "../../version.js";
 import { updateNodeRunnerInventory } from "../node-registry-private.js";
 import { createClient } from "./devices.test-support.js";
 import { NodeEventHarness } from "./nodes.event.test-support.js";
@@ -233,3 +235,59 @@ it("only commits the exact new authenticated node binding once, and demotes afte
   expect(readNodeRoleConversionStatus(h.nodeRegistry, nodeId)?.phase).toBe("done");
   expect(configMutation).toHaveBeenCalledTimes(2);
 });
+
+it.each(["success", "wrong version", "changed pairing", "update refused", "missing command"])(
+  "updates before converting an older node: %s",
+  async (scenario) => {
+    const correct = scenario === "success";
+    const h = new NodeEventHarness();
+    Object.assign(h.context, { getRuntimeConfig: cfg });
+    const old = h.register("old", nodeId, "node-host", "linux", {
+      version: "2026.11.1",
+      commands: [NODE_UPDATE_COMMAND],
+    });
+    const send = vi.spyOn(old.socket, "send");
+    const pending = invokeNodeRequest(
+      nodeRoleConversionHandlers["node.role.convert"]!,
+      h.context,
+      createClient(["operator.admin"]),
+      "node.role.convert",
+      { nodeId, agentId: "fixture", profileId: "selected", mode: "managed" },
+    );
+    await vi.waitFor(() => expect(send).toHaveBeenCalled());
+    const update = JSON.parse(String(send.mock.calls[0]![0])).payload;
+    expect(update.command).toBe(NODE_UPDATE_COMMAND);
+    expect(JSON.parse(update.paramsJSON).targetVersion).toBe(VERSION);
+    h.nodeRegistry.handleInvokeResult({
+      id: update.id,
+      nodeId,
+      connId: "old",
+      ok: scenario !== "update refused",
+      payloadJSON: JSON.stringify({ requestId: "upgrade" }),
+    });
+    if (scenario === "changed pairing") h.binding = { ...h.binding, generation: "generation-2" };
+    const fresh = h.register("fresh", nodeId, "node-host", "linux", {
+      version: scenario === "wrong version" ? "2026.11.2" : VERSION,
+      commands: scenario === "missing command" ? [] : [NODE_ROLE_CONVERT_COMMAND],
+    });
+    const next = vi.spyOn(fresh.socket, "send");
+    if (correct) {
+      await vi.waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+      const convert = JSON.parse(String(next.mock.calls[0]![0])).payload;
+      expect(convert.command).toBe(NODE_ROLE_CONVERT_COMMAND);
+      h.nodeRegistry.handleInvokeResult({
+        id: convert.id,
+        nodeId,
+        connId: "fresh",
+        ok: true,
+        payloadJSON: convert.paramsJSON,
+      });
+    }
+    const reply = await pending;
+    expect(reply).toHaveBeenCalledTimes(1);
+    if (!correct) expect(next).not.toHaveBeenCalled();
+    expect(readNodeRoleConversionStatus(h.nodeRegistry, nodeId)?.phase).toBe(
+      correct ? "restarting" : "failed",
+    );
+  },
+);

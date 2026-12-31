@@ -198,7 +198,11 @@ async function waitForNativeReconnect(
   throw new Error("Update outcome unconfirmed. Re-read the connected device before retrying.");
 }
 
-async function requestLegacyLauncherRefresh(context: GatewayRequestContext, session: NodeSession) {
+async function requestLegacyLauncherRefresh(
+  context: GatewayRequestContext,
+  session: NodeSession,
+  check?: () => void,
+) {
   if (
     !session.version ||
     !session.pairingIdentity ||
@@ -207,6 +211,7 @@ async function requestLegacyLauncherRefresh(context: GatewayRequestContext, sess
   ) {
     throw new Error("The existing node launcher is not available for a native refresh.");
   }
+  check?.();
   const requestId = randomUUID();
   publishNativeUpdateState(context, session.nodeId, {
     requestId,
@@ -218,6 +223,7 @@ async function requestLegacyLauncherRefresh(context: GatewayRequestContext, sess
     expectedConnId: session.connId,
     expectedPairingGeneration: session.pairingGeneration,
     params: { requestId },
+    isDispatchAuthorized: () => authorized(check),
     timeoutMs: 30_000,
   });
   if (
@@ -297,6 +303,100 @@ async function managedUpdateSource(context: GatewayRequestContext, session: Node
   };
 }
 
+function authorized(check?: () => void) {
+  try {
+    check?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function dispatchPackage(
+  context: GatewayRequestContext,
+  session: NodeSession,
+  targetVersion: string,
+  check?: () => void,
+) {
+  const source =
+    targetVersion === VERSION ? await managedUpdateSource(context, session) : undefined;
+  check?.();
+  const result = await invokeNodeUpdate(context.nodeRegistry, {
+    nodeId: session.nodeId,
+    expectedConnId: session.connId,
+    expectedPairingGeneration: session.pairingGeneration,
+    isDispatchAuthorized: () => authorized(check) && (source?.isDispatchAuthorized() ?? true),
+    params: { targetVersion, ...(source ? { devSource: source.devSource } : {}) },
+    timeoutMs: 30_000,
+  });
+  if (!result.ok)
+    throw new Error(result.error?.message ?? "The device did not accept the update request.");
+  const id = safeParseJsonRecord(result.payloadJSON ?? "")?.requestId;
+  return typeof id === "string" ? id : undefined;
+}
+
+function waitForPackage(context: GatewayRequestContext, session: NodeSession, id?: string) {
+  if (!id) throw new Error("The node did not confirm its update request.");
+  return waitForNativeReconnect(context, session, VERSION, id, AUTO_UPDATE_STEP_TIMEOUT_MS * 2);
+}
+
+export async function startNativeNodeUpdate(
+  context: GatewayRequestContext,
+  session: NodeSession,
+  accepted: (id?: string) => void,
+  check?: () => void,
+) {
+  let targetVersion = VERSION;
+  const currentFork = session.version ? parseForkVersion(session.version) : null;
+  const targetFork = parseForkVersion(VERSION);
+  if (currentFork?.legacy && targetFork && !targetFork.legacy) {
+    const bridge = await readForkCompatibilityBridge();
+    if ((compareOpenClawReleaseVersions(currentFork.version, bridge) ?? 0) < 0) {
+      targetVersion = bridge;
+    }
+  }
+  if (
+    targetVersion === VERSION &&
+    session.declaredCommands.includes(NODE_LAUNCHER_REFRESH_COMMAND)
+  ) {
+    if (!canRequestNodeLauncherRefresh(context.nodeRegistry, session)) {
+      throw new Error(
+        "Approve the device's pending native command capability before continuing its update.",
+      );
+    }
+    const requestId = await requestLegacyLauncherRefresh(context, session, check);
+    accepted(requestId);
+    return finishNativeCompatibilityUpdate(
+      context,
+      session,
+      session.version!,
+      requestId,
+      VERSION,
+      true,
+      check,
+    );
+  }
+  const result = await dispatchPackage(context, session, targetVersion, check);
+  accepted(result);
+  if (
+    targetVersion !== VERSION &&
+    typeof result === "string" &&
+    session.pairingIdentity &&
+    session.pairingGeneration
+  ) {
+    return finishNativeCompatibilityUpdate(
+      context,
+      session,
+      targetVersion,
+      result,
+      VERSION,
+      false,
+      check,
+    );
+  }
+  if (check) return waitForPackage(context, session, result);
+}
+
 function finishNativeCompatibilityUpdate(
   context: GatewayRequestContext,
   original: NodeSession,
@@ -304,9 +404,10 @@ function finishNativeCompatibilityUpdate(
   requestId: string,
   desired: string,
   refreshAlreadyRequested: boolean,
+  check?: () => void,
 ) {
   let activeRequestId = requestId;
-  void (async () => {
+  const pending = (async () => {
     let current = await waitForNativeReconnect(
       context,
       original,
@@ -320,7 +421,7 @@ function finishNativeCompatibilityUpdate(
         throw new Error(
           "Approve the device's pending native command capability before continuing its update.",
         );
-      const refreshId = await requestLegacyLauncherRefresh(context, current);
+      const refreshId = await requestLegacyLauncherRefresh(context, current, check);
       activeRequestId = refreshId;
       current = await waitForNativeReconnect(context, current, version, refreshId, 60_000, true);
     } else if (
@@ -336,18 +437,11 @@ function finishNativeCompatibilityUpdate(
     if (!canRequestNodeUpdate(context.nodeRegistry, current)) {
       throw new Error("The refreshed device no longer supports native updates.");
     }
-    const source = await managedUpdateSource(context, current);
-    const result = await invokeNodeUpdate(context.nodeRegistry, {
-      nodeId: current.nodeId,
-      expectedConnId: current.connId,
-      expectedPairingGeneration: current.pairingGeneration,
-      ...(source ? { isDispatchAuthorized: source.isDispatchAuthorized } : {}),
-      params: { targetVersion: desired, ...(source ? { devSource: source.devSource } : {}) },
-      timeoutMs: 30_000,
-    });
-    if (!result.ok)
-      throw new Error(result.error?.message ?? "The device did not accept its modern update.");
-  })()
+    const id = await dispatchPackage(context, current, desired, check);
+    if (check) return waitForPackage(context, current, id);
+  })();
+  if (check) return pending;
+  void pending
     .catch(async (error) => {
       const current = await context.nodeRegistry.getCurrentConnected(original.nodeId);
       if (
@@ -646,70 +740,9 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      // A pre-bridge fork node cannot read full upstream prerelease names.
-      // The existing Devices action installs the one qualified legacy bridge
-      // first, then the full version on the next click after reconnect.
-      let targetVersion = VERSION;
-      const currentFork = session.version ? parseForkVersion(session.version) : null;
-      const targetFork = parseForkVersion(VERSION);
-      if (currentFork?.legacy && targetFork && !targetFork.legacy) {
-        const bridge = await readForkCompatibilityBridge();
-        if ((compareOpenClawReleaseVersions(currentFork.version, bridge) ?? 0) < 0) {
-          targetVersion = bridge;
-        }
-      }
-      if (
-        targetVersion === VERSION &&
-        session.declaredCommands.includes(NODE_LAUNCHER_REFRESH_COMMAND)
-      ) {
-        if (!canRequestNodeLauncherRefresh(context.nodeRegistry, session)) {
-          throw new Error(
-            "Approve the device's pending native command capability before continuing its update.",
-          );
-        }
-        const requestId = await requestLegacyLauncherRefresh(context, session);
+      await startNativeNodeUpdate(context, session, (requestId) => {
         respond(true, { nodeId, requestId }, undefined);
-        finishNativeCompatibilityUpdate(
-          context,
-          session,
-          session.version!,
-          requestId,
-          VERSION,
-          true,
-        );
-        return;
-      }
-      const source =
-        targetVersion === VERSION ? await managedUpdateSource(context, session) : undefined;
-      const result = await invokeNodeUpdate(context.nodeRegistry, {
-        nodeId,
-        expectedConnId: session.connId,
-        expectedPairingGeneration: session.pairingGeneration,
-        ...(source ? { isDispatchAuthorized: source.isDispatchAuthorized } : {}),
-        params: { targetVersion, ...(source ? { devSource: source.devSource } : {}) },
-        timeoutMs: 30_000,
       });
-      if (!result.ok) {
-        respond(
-          false,
-          undefined,
-          errorShape(
-            ErrorCodes.UNAVAILABLE,
-            result.error?.message ?? "The device did not accept the update request.",
-          ),
-        );
-        return;
-      }
-      const requestId = safeParseJsonRecord(result.payloadJSON ?? "")?.requestId;
-      respond(true, { nodeId, requestId }, undefined);
-      if (
-        targetVersion !== VERSION &&
-        typeof requestId === "string" &&
-        session.pairingIdentity &&
-        session.pairingGeneration
-      ) {
-        finishNativeCompatibilityUpdate(context, session, targetVersion, requestId, VERSION, false);
-      }
     });
   },
 };
