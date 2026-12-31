@@ -895,6 +895,73 @@ describe("DevicesPage gateway lifecycle", () => {
     },
   );
 
+  it("rereads node state after revoking a node token so a revoked node offers no actions", async () => {
+    stubLocalDeviceIdentity();
+    const node = {
+      nodeId: "node-1",
+      displayName: "Office Mac",
+      paired: true,
+      connected: true,
+      coreVersion: "2026.12.21",
+      workerHost: { managedAgentId: "purrcilla" },
+      forceUpdateSupported: true as const,
+    };
+    let revoked = false;
+    const request = vi.fn(async (method: string, _params?: unknown) => {
+      if (method === "device.token.revoke") {
+        revoked = true;
+        return { deviceId: "node-1", role: "node", revokedAtMs: 1_700_000_000_000 };
+      }
+      if (method === "node.list") {
+        return {
+          nodes: [revoked ? { nodeId: "node-1", displayName: "Office Mac", paired: true } : node],
+        };
+      }
+      return responseFor(method);
+    });
+    const { client } = clientFor(request);
+    const page = mountPage(
+      gatewayFixture(
+        gatewaySnapshot(
+          client,
+          true,
+          ["node.update", "device.token.revoke"],
+          ["operator.admin", "operator.read", "operator.pairing"],
+          undefined,
+          "2026.12.21",
+        ),
+      ),
+      {
+        devicesList: {
+          paired: [
+            {
+              deviceId: "node-1",
+              displayName: "Office Mac",
+              roles: ["node"],
+              tokens: [{ role: "node", scopes: [] }],
+            },
+          ],
+          pending: [],
+        },
+        nodes: [node],
+      },
+    );
+    openDeviceDisclosures(page.container);
+    const force = () =>
+      page.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Force update node Office Mac"]',
+      );
+    await waitForSolid(() => expect(force()?.disabled).toBe(false));
+    button(page.container, t("devices.inventory.revoke")).click();
+    await waitForRenderedModalDialog(document.body);
+    dialogButton(t("devices.inventory.revoke")).click();
+    await expectNoModal();
+    await waitForSolid(() => expect(force()).toBeNull());
+    const methods = request.mock.calls.map(([method]) => method);
+    expect(methods).toContain("device.token.revoke");
+    expect(methods.slice(methods.indexOf("device.token.revoke"))).toContain("node.list");
+  });
+
   it("reveals a rotated token with a copy control until it is acknowledged", async () => {
     stubLocalDeviceIdentity();
     const request = rotatingRequest(ROTATED_TOKEN);

@@ -19,6 +19,12 @@ import {
   invokeNodeRoleConversion,
   invalidateNodeCatalog,
 } from "../node-registry-private.js";
+import {
+  nodeRoleConversions as conversions,
+  type NodeRoleConversionMode as Mode,
+  type NodeRoleConversionStatus as Status,
+  type PendingNodeRoleConversion as Pending,
+} from "../node-role-conversion-state.js";
 import type { NodeSession } from "../node-session.types.js";
 import { isConfiguredAgent } from "./agents-config-mutations.js";
 import { startNativeNodeUpdate } from "./nodes.pairing.js";
@@ -26,35 +32,6 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import type { GatewayRequestContext } from "./shared-types.js";
 import type { GatewayRequestHandlers } from "./types.js";
 
-type Binding = NonNullable<
-  NonNullable<OpenClawConfig["cloudWorkers"]>["requiredAgentDevices"]
->[string];
-type Mode = "managed" | "ordinary";
-type Status = { phase: "restarting" | "done" | "failed"; mode: Mode; reason?: string };
-type Pending = {
-  requestId: string;
-  nodeId: string;
-  agentId: string;
-  profileId: string;
-  mode: Mode;
-  pairingIdentity: string;
-  pairingGeneration: string;
-  previousConnId: string;
-  previousBinding: Binding | undefined;
-  expiresAt: number;
-  status: Status;
-  finishing?: boolean;
-  updating?: boolean;
-};
-const pendingByRegistry = new WeakMap<object, Map<string, Pending>>();
-const conversions = (registry: object) => {
-  let entries = pendingByRegistry.get(registry);
-  if (!entries) {
-    entries = new Map();
-    pendingByRegistry.set(registry, entries);
-  }
-  return entries;
-};
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 
 export function canUpgradeForConversion(registry: object, session: NodeSession) {

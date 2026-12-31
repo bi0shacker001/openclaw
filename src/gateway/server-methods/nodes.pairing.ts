@@ -24,6 +24,7 @@ import {
   listApprovedPairedDeviceRoles,
   removePairedDeviceRole,
 } from "../../infra/device-pairing.js";
+import { isNodePairingGenerationCurrent } from "../../infra/device-pairing-node-state.js";
 import { readForkCompatibilityBridge } from "../../infra/fork-release.js";
 import { isForkVersion, parseForkVersion } from "../../infra/fork-version.js";
 import {
@@ -471,9 +472,14 @@ function finishNativeCompatibilityUpdate(
     .catch(async (error) => {
       const current = await context.nodeRegistry.getCurrentConnected(original.nodeId);
       if (
-        current &&
-        (current.pairingIdentity !== original.pairingIdentity ||
-          current.pairingGeneration !== original.pairingGeneration)
+        current
+          ? current.pairingIdentity !== original.pairingIdentity ||
+            current.pairingGeneration !== original.pairingGeneration
+          : original.pairingGeneration !== undefined &&
+            !(await isNodePairingGenerationCurrent({
+              nodeId: original.nodeId,
+              key: original.pairingGeneration,
+            }))
       )
         return;
       const prior = readNodeUpdateStatus(context.nodeRegistry, original.nodeId);
