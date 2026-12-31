@@ -35,13 +35,14 @@ export class NodeEventHarness {
     nodeId = "node-1",
     clientId = "openclaw-macos",
     platform = "darwin",
-    overrides: { version?: string; commands?: string[] } = {},
+    overrides: { version?: string; commands?: string[]; sessionCommandsCeiling?: string[] } = {},
   ) {
     const client = createWorkerSupervisorNodeClient(connId);
     Object.assign(client.connect, {
       role: "node",
       scopes: [],
       commands: overrides.commands ?? [],
+      sessionCommandsCeiling: overrides.sessionCommandsCeiling,
       device: { id: nodeId },
     });
     Object.assign(client.connect.client, {

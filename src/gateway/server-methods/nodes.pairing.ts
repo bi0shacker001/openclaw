@@ -181,7 +181,8 @@ async function waitForNativeReconnect(
       if (current.connId !== original.connId) {
         if (
           current.version !== version ||
-          (launcherRefreshed && current.declaredCommands.includes(NODE_LAUNCHER_REFRESH_COMMAND))
+          (launcherRefreshed &&
+            current.sessionCommandsCeiling?.includes(NODE_LAUNCHER_REFRESH_COMMAND))
         ) {
           throw new Error(
             "The device reconnected without the expected package or native launcher.",
@@ -357,7 +358,7 @@ export async function startNativeNodeUpdate(
   }
   if (
     targetVersion === VERSION &&
-    session.declaredCommands.includes(NODE_LAUNCHER_REFRESH_COMMAND)
+    session.sessionCommandsCeiling?.includes(NODE_LAUNCHER_REFRESH_COMMAND)
   ) {
     if (!canRequestNodeLauncherRefresh(context.nodeRegistry, session)) {
       throw new Error(
@@ -417,7 +418,7 @@ function finishNativeCompatibilityUpdate(
       refreshAlreadyRequested ? 60_000 : AUTO_UPDATE_STEP_TIMEOUT_MS * 2,
       refreshAlreadyRequested,
     );
-    if (current.declaredCommands.includes(NODE_LAUNCHER_REFRESH_COMMAND)) {
+    if (current.sessionCommandsCeiling?.includes(NODE_LAUNCHER_REFRESH_COMMAND)) {
       if (!canRequestNodeLauncherRefresh(context.nodeRegistry, current))
         throw new Error(
           "Approve the device's pending native command capability before continuing its update.",
@@ -427,7 +428,7 @@ function finishNativeCompatibilityUpdate(
       current = await waitForNativeReconnect(context, current, version, refreshId, 60_000, true);
     } else if (
       !refreshAlreadyRequested &&
-      !current.declaredCommands.includes(NODE_ROLE_CONVERT_COMMAND)
+      !current.sessionCommandsCeiling?.includes(NODE_ROLE_CONVERT_COMMAND)
     ) {
       // The updater-only bridge or an operator-owned wrapper cannot prove a
       // modern launcher. Do not call this a completed modern update.
