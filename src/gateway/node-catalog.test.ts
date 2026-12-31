@@ -175,6 +175,7 @@ it.each([
     const node = expectDefined((await fixture.read()).nodes[0], "catalog node");
     expect(node.issues?.[0]?.code).toBe(updateRequired ? "update-required" : undefined);
     expect(node.updateSupported).toBe(updateSupported);
+    expect(node.roleConversionSupported).toBe(version === "2026.1.1" ? updateSupported : undefined);
   },
 );
 

@@ -29,7 +29,10 @@ import {
   readNodeUpdateStatus,
 } from "./node-registry-private.js";
 import type { NodeRegistry, NodeSession } from "./node-registry.js";
-import { readNodeRoleConversionStatus } from "./server-methods/nodes.role-conversion.js";
+import {
+  canUpgradeForConversion,
+  readNodeRoleConversionStatus,
+} from "./server-methods/nodes.role-conversion.js";
 
 type KnownNodePendingSource = NodePairingPendingRequest & {
   caps: string[];
@@ -201,7 +204,9 @@ export async function readKnownNodeCatalog(
       const versionOrder =
         compareOpenClawVersions(live?.coreVersion ?? live?.version, VERSION) ?? 0;
       const roleConversionStatus = readNodeRoleConversionStatus(registry, nodeId);
-      const roleConversionSupported = live && canRequestNodeRoleConversion(registry, live);
+      const roleConversionSupported =
+        live &&
+        (canRequestNodeRoleConversion(registry, live) || canUpgradeForConversion(registry, live));
       const updateOffered =
         live &&
         canRequestNodeUpdate(registry, live) &&

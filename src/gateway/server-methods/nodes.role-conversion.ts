@@ -7,15 +7,21 @@ import {
   NODE_MANAGED_GATEWAY_CONTROL_COMMAND,
   NODE_ROLE_CONVERT_COMMAND,
 } from "../../infra/node-commands.js";
+import { compareOpenClawReleaseVersions } from "../../infra/semver.js";
+import { AUTO_UPDATE_STEP_TIMEOUT_MS } from "../../infra/update-run-timeouts.js";
 import { managedNodeProfileId } from "../../shared/managed-node-profile-id.js";
+import { VERSION } from "../../version.js";
 import {
   canRequestNodeRoleConversion,
+  canRequestNodeUpdate,
+  readNodeUpdateStatus,
   getNodeWorkerSupervisorTransport,
   invokeNodeRoleConversion,
   invalidateNodeCatalog,
 } from "../node-registry-private.js";
 import type { NodeSession } from "../node-session.types.js";
 import { isConfiguredAgent } from "./agents-config-mutations.js";
+import { startNativeNodeUpdate } from "./nodes.pairing.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestContext } from "./shared-types.js";
 import type { GatewayRequestHandlers } from "./types.js";
@@ -38,6 +44,7 @@ type Pending = {
   expiresAt: number;
   status: Status;
   finishing?: boolean;
+  updating?: boolean;
 };
 const pendingByRegistry = new WeakMap<object, Map<string, Pending>>();
 const conversions = (registry: object) => {
@@ -49,6 +56,17 @@ const conversions = (registry: object) => {
   return entries;
 };
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
+
+export function canUpgradeForConversion(registry: object, session: NodeSession) {
+  return (
+    !!session.version &&
+    !!session.pairingIdentity &&
+    !!session.pairingGeneration &&
+    !session.declaredCommands.includes(NODE_ROLE_CONVERT_COMMAND) &&
+    (compareOpenClawReleaseVersions(session.version, VERSION) ?? 0) < 0 &&
+    canRequestNodeUpdate(registry, session)
+  );
+}
 
 export function readNodeRoleConversionStatus(registry: object, nodeId: string): Status | undefined {
   const entry = conversions(registry).get(nodeId);
@@ -179,7 +197,10 @@ export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
       if (
         !session?.pairingIdentity ||
         !session.pairingGeneration ||
-        !canRequestNodeRoleConversion(context.nodeRegistry, session)
+        !(
+          canRequestNodeRoleConversion(context.nodeRegistry, session) ||
+          (mode === "managed" && canUpgradeForConversion(context.nodeRegistry, session))
+        )
       )
         throw new Error("Update this device and reconnect to enable node conversion.");
       const proof = await getNodeWorkerSupervisorTransport(context.nodeRegistry).getCurrentNode(
@@ -216,11 +237,33 @@ export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
         expiresAt: Date.now() + 6 * 60_000,
         status: { phase: "restarting", mode },
       };
-      conversions(context.nodeRegistry).set(nodeId, conversion);
-      invalidateNodeCatalog(context.nodeRegistry);
-      const expiry = setTimeout(() => {
+      const registry = context.nodeRegistry;
+      if (readNodeRoleConversionStatus(registry, nodeId)?.phase === "restarting")
+        throw new Error("A conversion is already restarting this device.");
+      const update = readNodeUpdateStatus(registry, nodeId);
+      if (update && update.phase !== "done" && update.phase !== "failed")
+        throw new Error("A device update is already in progress.");
+      const upgrading = !canRequestNodeRoleConversion(registry, session);
+      conversion.updating = upgrading;
+      if (upgrading) conversion.expiresAt += 4 * AUTO_UPDATE_STEP_TIMEOUT_MS + 60_000;
+      conversions(registry).set(nodeId, conversion);
+      invalidateNodeCatalog(registry);
+      const check = () => {
+        authority.assertCurrent();
         if (
-          conversions(context.nodeRegistry).get(nodeId) === conversion &&
+          conversions(registry).get(nodeId) !== conversion ||
+          conversion.status.phase !== "restarting" ||
+          Date.now() >= conversion.expiresAt ||
+          !isDeepStrictEqual(
+            validateSelection(context.getRuntimeConfig(), selection),
+            previousBinding,
+          )
+        )
+          throw new Error("The conversion expired or its selected binding changed.");
+      };
+      const expire = () => {
+        if (
+          conversions(registry).get(nodeId) === conversion &&
           conversion.status.phase === "restarting"
         ) {
           conversion.status = {
@@ -228,49 +271,74 @@ export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
             mode,
             reason: "Conversion outcome unconfirmed; re-read the connected device.",
           };
-          invalidateNodeCatalog(context.nodeRegistry);
+          invalidateNodeCatalog(registry);
         }
-      }, 6 * 60_000);
-      expiry.unref();
-      const result = await invokeNodeRoleConversion(context.nodeRegistry, {
-        nodeId,
-        expectedConnId: session.connId,
-        expectedPairingGeneration: session.pairingGeneration,
-        params: { requestId: conversion.requestId, expectedMode: currentMode, mode, agentId },
-        isDispatchAuthorized: () => {
-          try {
-            authority.assertCurrent();
-            return isDeepStrictEqual(
-              validateSelection(context.getRuntimeConfig(), selection),
-              previousBinding,
+      };
+      let acknowledged = false;
+      const acknowledge = () => {
+        acknowledged = true;
+        respond(true, { requestId: conversion.requestId, phase: "restarting" }, undefined);
+      };
+      const run = async () => {
+        if (upgrading) {
+          const ready = await startNativeNodeUpdate(context, session, acknowledge, check);
+          if (!ready || !canRequestNodeRoleConversion(registry, ready))
+            throw new Error(
+              "The updated device has not enabled conversion. Check pending device permissions.",
             );
-          } catch {
-            return false;
-          }
-        },
-        timeoutMs: 30_000,
-      });
-      if (!result.ok) {
-        const confirmed =
-          result.error?.code === "UNAVAILABLE" || result.error?.code === "INVALID_REQUEST";
-        conversion.status = confirmed
-          ? {
-              phase: "failed",
-              mode,
-              reason: result.error?.message ?? "The device refused conversion.",
-            }
-          : {
-              phase: "restarting",
-              mode,
-              reason: "Acceptance unconfirmed; waiting for the device to reconnect.",
-            };
-        invalidateNodeCatalog(context.nodeRegistry);
-        if (confirmed) {
-          fail(conversion.status.reason!);
-          return;
+          const refreshed = await getNodeWorkerSupervisorTransport(registry).getCurrentNode(nodeId);
+          if (refreshed?.workerHost.persona)
+            throw new Error("The device persona changed during update.");
+          conversion.updating = false;
+          conversion.previousConnId = ready.connId;
+          conversion.expiresAt = Date.now() + 6 * 60_000;
         }
-      }
-      respond(true, { requestId: conversion.requestId, phase: "restarting" }, undefined);
+        check();
+        setTimeout(expire, conversion.expiresAt - Date.now()).unref();
+        const result = await invokeNodeRoleConversion(context.nodeRegistry, {
+          nodeId,
+          expectedConnId: conversion.previousConnId,
+          expectedPairingGeneration: conversion.pairingGeneration,
+          params: { requestId: conversion.requestId, expectedMode: currentMode, mode, agentId },
+          isDispatchAuthorized: () => {
+            try {
+              check();
+              return true;
+            } catch {
+              return false;
+            }
+          },
+          timeoutMs: 30_000,
+        });
+        if (!result.ok) {
+          const confirmed =
+            result.error?.code === "UNAVAILABLE" || result.error?.code === "INVALID_REQUEST";
+          conversion.status = confirmed
+            ? {
+                phase: "failed",
+                mode,
+                reason: result.error?.message ?? "The device refused conversion.",
+              }
+            : {
+                phase: "restarting",
+                mode,
+                reason: "Acceptance unconfirmed; waiting for the device to reconnect.",
+              };
+          invalidateNodeCatalog(context.nodeRegistry);
+          if (confirmed) {
+            if (!acknowledged) fail(conversion.status.reason!);
+            return;
+          }
+        }
+        if (!acknowledged) acknowledge();
+      };
+      await run().catch((error) => {
+        const reason =
+          error instanceof Error ? error.message : "Device update or conversion failed.";
+        conversion.status = { phase: "failed", mode, reason };
+        invalidateNodeCatalog(registry);
+        if (!acknowledged) fail(reason);
+      });
     } catch (error) {
       fail(
         error instanceof Error
@@ -291,6 +359,7 @@ export async function acceptNodeRoleConversionStatus(
   const conversion = conversions(context.nodeRegistry).get(session.nodeId);
   if (
     !conversion ||
+    conversion.updating ||
     conversion.finishing ||
     conversion.status.phase !== "restarting" ||
     conversion.expiresAt < Date.now() ||
