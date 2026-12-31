@@ -1,5 +1,5 @@
 import { resolveAgentRunAbortLifecycleFields } from "../../agents/run-termination.js";
-import { getRuntimeConfig } from "../../config/config.js";
+import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import { assertRequiredMappedCronJob } from "../../config/required-worker-selection-admission.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { isCronWithinActiveHours, OUTSIDE_CRON_ACTIVE_HOURS } from "../active-hours.js";
@@ -120,7 +120,10 @@ export async function executeJobCore(
       : state.deps.defaultAgentId,
   );
   try {
-    assertRequiredMappedCronJob(getRuntimeConfig(), job, agentId);
+    const readRuntimeConfig = captureRuntimeConfigAsyncReader({ assertCurrent });
+    const runtimeConfig = await readRuntimeConfig();
+    readRuntimeConfig.assertCurrent();
+    assertRequiredMappedCronJob(runtimeConfig, job, agentId);
   } catch (error) {
     return {
       status: "error",
