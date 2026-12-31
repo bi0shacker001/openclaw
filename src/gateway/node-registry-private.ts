@@ -503,6 +503,19 @@ export function registerNodeRegistryPrivateRuntime(
           const node = await context.getCurrentConnected(nodeId);
           return node ? resolveNodeWorkerSupervisorProof(node, runnerInventoryByConn) : undefined;
         },
+        getStaleNode: async (nodeId) => {
+          const node = await context.getCurrentConnected(nodeId);
+          return node?.pairingIdentity &&
+            node.pairingGeneration &&
+            resolveNodeRunnerInventoryIssue(node, runnerInventoryByConn)?.code === "update-required"
+            ? {
+                nodeId: node.nodeId,
+                connId: node.connId,
+                pairingIdentity: node.pairingIdentity,
+                pairingGeneration: node.pairingGeneration,
+              }
+            : undefined;
+        },
         readVersion: (nodeId, connId) => {
           const node = context.getNode(nodeId);
           return node?.connId === connId && node.client.invalidated !== true
