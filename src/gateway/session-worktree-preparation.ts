@@ -55,6 +55,7 @@ import type {
   WorktreeSourceStage,
   WorktreeWaitBudget,
 } from "../agents/worktrees/types.js";
+import { hasRequiredWorkerPolicy } from "../config/required-worker-profile.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
@@ -242,7 +243,7 @@ function isSessionSetupOperator(params: SessionSetupCaller, repositoryOnly = fal
   return (
     (!authority || (authority.grant.owner && !authority.signal?.aborted)) &&
     (!client || (!client.invalidated && !client.connectionSignal?.aborted)) &&
-    !getCurrentConfig().cloudWorkers?.requiredProfile &&
+    !hasRequiredWorkerPolicy(getCurrentConfig()) &&
     (client ? client.connect.scopes : authority?.scopes)?.includes(ADMIN_SCOPE) === true
   );
 }

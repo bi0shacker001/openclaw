@@ -39,7 +39,10 @@ import { applyModelRuntimeDirective } from "../../auto-reply/reply/directive-han
 import { prepareModelSelectionRuntime } from "../../auto-reply/reply/model-runtime-normalization.js";
 import { refreshQueuedFollowupSession } from "../../auto-reply/reply/queue.js";
 import { hasRememberedNativeRuntimeConsent } from "../../config/native-runtime-consent.js";
-import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
+import {
+  assertRequiredWorkerSelectionWithAdmission,
+  type RequiredWorkerSelectionAdmission,
+} from "../../config/required-worker-selection-admission.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -326,6 +329,7 @@ export function resolveSessionNativeRuntimeRestriction(params: {
 
 export async function prepareSessionPatchRuntimeSelection(params: {
   cfg: OpenClawConfig;
+  requiredWorkerSelection?: RequiredWorkerSelectionAdmission;
   agentId: string;
   patch: SessionsPatchParams;
   entry: SessionEntry;
@@ -347,7 +351,11 @@ export async function prepareSessionPatchRuntimeSelection(params: {
     error: errorShape(ErrorCodes.INVALID_REQUEST, message),
   });
   try {
-    assertRequiredWorkerSelection(params.cfg, params.patch);
+    assertRequiredWorkerSelectionWithAdmission(
+      params.cfg,
+      params.patch,
+      params.requiredWorkerSelection,
+    );
   } catch (error) {
     return invalid(formatErrorMessage(error));
   }
@@ -515,10 +523,14 @@ export async function prepareSessionPatchRuntimeSelection(params: {
   };
   const validate = () => {
     try {
-      assertRequiredWorkerSelection(params.cfg, {
-        agentRuntime: params.entry.agentRuntimeOverride,
-        execNode: params.entry.execNode,
-      });
+      assertRequiredWorkerSelectionWithAdmission(
+        params.cfg,
+        {
+          agentRuntime: params.entry.agentRuntimeOverride,
+          execNode: params.entry.execNode,
+        },
+        params.requiredWorkerSelection,
+      );
     } catch (error) {
       return errorShape(ErrorCodes.INVALID_REQUEST, formatErrorMessage(error));
     }
@@ -543,7 +555,8 @@ export async function prepareSessionPatchRuntimeSelection(params: {
     }
     return {
       ok: true,
-      ...(params.validateModelSelection ||
+      ...(params.requiredWorkerSelection ||
+      params.validateModelSelection ||
       params.validateInheritedRuntime ||
       params.patch.agentRuntime !== undefined ||
       params.patch.model !== undefined ||

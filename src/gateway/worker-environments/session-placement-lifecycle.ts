@@ -443,6 +443,9 @@ export async function ensureWorkerSessionPlacement(params: {
   ) => Promise<unknown>;
   redispatchPlacement: WorkerPlacementRedispatch;
   prepareWorkspace: (canPrepare: () => boolean) => Promise<void>;
+  assertWorkspacePlacement?: (
+    placement: Extract<WorkerSessionPlacementRecord, { state: "active" }>,
+  ) => void;
   assertCurrent: () => void;
   authorizeDispatch: () => void;
   onTransition?: Parameters<WorkerPlacementDispatchContract["dispatch"]>[1];
@@ -497,6 +500,9 @@ export async function ensureWorkerSessionPlacement(params: {
         throw new Error(
           "The session's recorded worker profile is unavailable; repair its environment record before retrying. Its workspace will not be moved automatically.",
         );
+      }
+      if (placement.state === "active") {
+        params.assertWorkspacePlacement?.(placement);
       }
       if (environment && environment.profileId !== request.profileId) {
         throw new Error(

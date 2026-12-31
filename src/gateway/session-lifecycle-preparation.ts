@@ -517,6 +517,7 @@ export async function ensureSessionWorkspaceForPlacement(params: {
   signal?: AbortSignal;
   onCommitted?: () => void;
   canPrepare: () => boolean;
+  requiredDeviceFolder?: NonNullable<SessionEntry["deviceFolder"]>;
 }): Promise<SessionEntry> {
   const { target, entry } = params;
   return await runSessionMutation({
@@ -536,7 +537,7 @@ export async function ensureSessionWorkspaceForPlacement(params: {
       if (!params.canPrepare()) {
         return entry;
       }
-      if (entry.worktree || entry.repositoryWorkspaceId) {
+      if (entry.deviceFolder || entry.worktree || entry.repositoryWorkspaceId) {
         const resolved = await resolveWorkerPlacementSessionTarget({
           sessionRuntime: await loadWorkerPlacementSessionRuntimeModule(),
           config: params.cfg,
@@ -560,6 +561,44 @@ export async function ensureSessionWorkspaceForPlacement(params: {
         throw new Error(
           "Worker execution needs a session-owned workspace; create a managed-workspace session rather than dropping the current workspace.",
         );
+      }
+      if (params.requiredDeviceFolder) {
+        const folder = params.requiredDeviceFolder;
+        const patched = await patchSessionEntryCore(
+          { agentId: target.agentId, sessionKey: target.canonicalKey, storePath: target.storePath },
+          (saved) => {
+            params.assertCurrent();
+            if (
+              saved.sessionId !== entry.sessionId ||
+              saved.deviceFolder ||
+              saved.worktree ||
+              saved.repositoryWorkspaceId ||
+              saved.sessionRoot ||
+              saved.spawnedCwd ||
+              saved.pendingWorktree ||
+              saved.pendingProjectGitUrl ||
+              saved.projectId
+            ) {
+              throw new Error("Session workspace changed during persona folder preparation.");
+            }
+            return { deviceFolder: { ...folder } };
+          },
+          {
+            ...sessionEntryCommitGuardOptions(params.assertCurrent),
+            signal: params.signal,
+            requireWriteSuccess: true,
+            skipMaintenance: true,
+            onCommitted: params.onCommitted,
+          },
+        );
+        if (
+          !patched?.deviceFolder ||
+          patched.deviceFolder.deviceId !== folder.deviceId ||
+          patched.deviceFolder.path !== folder.path
+        ) {
+          throw new Error("Required persona workspace could not be bound; no fallback.");
+        }
+        return patched;
       }
       const prepared = await prepareSessionWorktree({
         cfg: params.cfg,

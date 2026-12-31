@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { resolveExecHost } from "./bash-tools.exec-target.js";
 import {
   assertRequiredPlacementSandbox,
   installSessionPlacementAdmissionProvider,
@@ -245,4 +246,51 @@ describe("required worker run admission", () => {
       expect(run).not.toHaveBeenCalled();
     },
   );
+});
+
+it("keeps mapped native exec on the exact current persona sandbox", async () => {
+  const deviceId = "b".repeat(64);
+  state.config = {
+    cloudWorkers: {
+      profiles: {
+        profile: { provider: "device", install: "bundle", settings: { device: deviceId } },
+      },
+      requiredAgentDevices: { main: { profileId: "profile", deviceId } },
+    },
+  };
+  install(async (_identity, task) => task(() => {}));
+  const defaults = {
+    ...identity,
+    config: state.config,
+    sandbox: {
+      containerName: "fixture",
+      workspaceDir: "/w",
+      containerWorkdir: "/w",
+      placement: true as const,
+      placementNodeId: deviceId,
+      buildExecSpec: vi.fn(),
+    },
+  };
+  expect(() => resolveExecHost({}, defaults)).toThrow();
+  await withRequiredSessionPlacement(identity, { config: state.config }, async () => {
+    expect(resolveExecHost({}, defaults)).toBe("sandbox");
+    expect(resolveExecHost({ host: "sandbox" }, defaults)).toBe("sandbox");
+    for (const request of [
+      { node: "other" },
+      { host: "node" },
+      { host: "gateway" },
+      { elevated: true },
+    ]) {
+      expect(() => resolveExecHost(request, defaults)).toThrow("exact admitted remote sandbox");
+    }
+    expect(() => resolveExecHost({}, { ...defaults, host: "node" })).toThrow();
+    expect(() => resolveExecHost({}, { ...defaults, sandbox: undefined })).toThrow();
+    expect(() =>
+      resolveExecHost(
+        {},
+        { ...defaults, sandbox: { ...defaults.sandbox, placementNodeId: "a".repeat(64) } },
+      ),
+    ).toThrow();
+    expect(() => resolveExecHost({}, { ...defaults, agentId: "other" })).toThrow();
+  });
 });

@@ -2,11 +2,19 @@ import { isDeepStrictEqual } from "node:util";
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../agents/agent-runtime-id.js";
 import type { SessionPlacementAdmissionProvider } from "../agents/session-placement-admission.js";
 import {
+  assertRequiredAgentDeviceFolder,
+  requiredAgentDefaultDeviceFolder,
+} from "../config/required-agent-device-placement.js";
+import {
   assertRequiredWorkerSelection,
+  hasRequiredWorkerPolicy,
+  resolveRequiredWorkerBinding,
+  resolveRequiredWorkerProfile,
   RequiredWorkerProfileError,
 } from "../config/required-worker-profile.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { DEVICE_FOLDER_MANIFEST_REF } from "../worker/device-folder.js";
 import { bindGatewayDeviceRevocation } from "./device-revocation.js";
 import { repositoryChatDispatchCredentialReader } from "./repository-dispatch.js";
 import { withGatewayWorkerSessionAdmission } from "./server-worker-placement-dispatch-admission.js";
@@ -26,8 +34,8 @@ export function createRequiredWorkerSessionPreparation(options: {
   targetError?: (profileId: string) => string | undefined;
 }): NonNullable<SessionPlacementAdmissionProvider["withRequiredSession"]> {
   return async (identity, task, authorize, signal, preparation) => {
-    const required = options.getConfig().cloudWorkers?.requiredProfile;
-    if (!required) {
+    const initialConfig = { cloudWorkers: structuredClone(options.getConfig().cloudWorkers) };
+    if (!hasRequiredWorkerPolicy(initialConfig)) {
       return await task(() => {});
     }
     if (!identity.sessionKey?.trim() || !identity.agentId?.trim()) {
@@ -35,38 +43,29 @@ export function createRequiredWorkerSessionPreparation(options: {
         "Required worker execution needs a real agent session; sessionless model helpers are unsupported.",
       );
     }
-    const profile = options.getConfig().cloudWorkers?.profiles?.[required];
-    if (!profile) {
+    const initialMap = structuredClone(initialConfig.cloudWorkers?.requiredAgentDevices);
+    const legacyRequired = initialConfig.cloudWorkers?.requiredProfile;
+    if (
+      initialMap === undefined &&
+      legacyRequired &&
+      !initialConfig.cloudWorkers?.profiles?.[legacyRequired]
+    ) {
       throw new RequiredWorkerProfileError(
-        'Required worker profile "' + required + '" is not configured; configure it and retry.',
+        'Required worker profile "' +
+          legacyRequired +
+          '" is not configured; configure it and retry.',
       );
     }
-    const inferenceError =
-      workerInferenceProfileError(options.getConfig(), required, true) ??
-      options.targetError?.(required);
-    if (inferenceError) {
-      throw new RequiredWorkerProfileError(inferenceError);
-    }
-    const snapshot = structuredClone(profile);
-    const assertProfileCurrent = () => {
-      const workers = options.getConfig().cloudWorkers;
-      if (
-        workers?.requiredProfile !== required ||
-        !isDeepStrictEqual(workers.profiles?.[required], snapshot)
-      ) {
-        throw new RequiredWorkerProfileError(
-          "Session source or required worker policy changed during placement; retry.",
-        );
+    // Preserve upstream's early refusal for the legacy scalar policy. A
+    // mapped policy must first resolve a canonical persona/storage owner.
+    if (initialMap === undefined && legacyRequired) {
+      const preflightError =
+        workerInferenceProfileError(options.getConfig(), legacyRequired, true) ??
+        options.targetError?.(legacyRequired);
+      if (preflightError) {
+        throw new RequiredWorkerProfileError(preflightError);
       }
-    };
-    const assertPolicyCurrent = bindGatewayDeviceRevocation(
-      composeSessionSourceAssertion([authorize], (assertSource) => {
-        signal?.throwIfAborted();
-        assertSource();
-        assertProfileCurrent();
-      }),
-      authorize,
-    );
+    }
     return await withGatewayWorkerSessionAdmission(
       {
         identity: {
@@ -80,6 +79,57 @@ export function createRequiredWorkerSessionPreparation(options: {
         retainEntryFields: ["agentRuntimeOverride", "execNode"],
       },
       async (source) => {
+        // This actor-storage admission owns the actual canonical session row.
+        // Never infer a storage owner from a model or RPC-supplied agent selector.
+        const owner = {
+          agentId: identity.agentId!,
+          sessionKey: identity.sessionKey!,
+          storageOwnerAgentId: source.target.agentId,
+        };
+        if (initialMap !== undefined && source.target.canonicalKey !== owner.sessionKey) {
+          throw new RequiredWorkerProfileError("Required persona session source changed.");
+        }
+        const required = resolveRequiredWorkerProfile(initialConfig, owner);
+        const binding = resolveRequiredWorkerBinding(initialConfig, owner);
+        const profile = required ? initialConfig.cloudWorkers?.profiles?.[required] : undefined;
+        if (!required || !profile) {
+          throw new RequiredWorkerProfileError("Required worker profile is unavailable; retry.");
+        }
+        const inferenceError =
+          workerInferenceProfileError(options.getConfig(), required, true) ??
+          options.targetError?.(required);
+        if (inferenceError) {
+          throw new RequiredWorkerProfileError(inferenceError);
+        }
+        assertRequiredAgentDeviceFolder(binding, source.entry.deviceFolder);
+        const snapshot = structuredClone(profile);
+        const assertProfileCurrent = () => {
+          const cfg = options.getConfig();
+          if (
+            !isDeepStrictEqual(cfg.cloudWorkers?.requiredAgentDevices, initialMap) ||
+            resolveRequiredWorkerProfile(cfg, owner) !== required ||
+            !isDeepStrictEqual(resolveRequiredWorkerBinding(cfg, owner), binding) ||
+            !isDeepStrictEqual(cfg.cloudWorkers?.profiles?.[required], snapshot)
+          ) {
+            throw new RequiredWorkerProfileError(
+              "Session source or required worker policy changed during placement; retry.",
+            );
+          }
+        };
+        const assertPolicyCurrent = bindGatewayDeviceRevocation(
+          // Per-persona mapping must retain the canonical source until ready.
+          // Legacy scalar deferred dispatch retains caller authority only, as upstream.
+          composeSessionSourceAssertion(
+            binding ? [authorize, source.assertCurrent] : [authorize],
+            (assertSource) => {
+              signal?.throwIfAborted();
+              assertSource();
+              assertProfileCurrent();
+            },
+          ),
+          authorize,
+        );
+        assertPolicyCurrent();
         const sandboxError = requiredSandboxDevicePlacementError(
           source.entry.sandbox,
           isPairedDeviceDestination(options.getConfig(), { profileId: required }),
@@ -93,12 +143,16 @@ export function createRequiredWorkerSessionPreparation(options: {
           [source.assertCurrent],
           (assertSource) => {
             assertSource();
-            if (!placementReady) {
+            if (!placementReady || binding !== undefined) {
               assertProfileCurrent();
-              assertRequiredWorkerSelection(options.getConfig(), {
-                agentRuntime: source.entry.agentRuntimeOverride,
-                execNode: source.entry.execNode,
-              });
+              assertRequiredWorkerSelection(
+                options.getConfig(),
+                {
+                  agentRuntime: source.entry.agentRuntimeOverride,
+                  execNode: source.entry.execNode,
+                },
+                owner,
+              );
             }
           },
         );
@@ -113,6 +167,10 @@ export function createRequiredWorkerSessionPreparation(options: {
             { profileId: required, executionMode: "remote-exec", runSetupScript: false },
             assertPolicyCurrent,
           );
+        // Mapped placement must keep the canonical session-row admission alive
+        // until the exact signed device is active. The legacy deferred handoff
+        // only retains the caller mutation authorization, not this source lease.
+        const waitForReady = binding !== undefined ? true : preparation?.waitForReady;
         const placement = await options.dispatch.ensurePlacement({
           configuredProfile: snapshot,
           sandbox: source.entry.sandbox,
@@ -129,9 +187,28 @@ export function createRequiredWorkerSessionPreparation(options: {
               resolveWorkerPlacementCapabilities(OPENCLAW_AGENT_RUNTIME_ID).devicePlacement,
           },
           assertCurrent,
+          assertWorkspacePlacement: binding
+            ? (activePlacement) => {
+                // Disk-backed admission retains the original row identity;
+                // our own workspace commit updates source.entry during preparation.
+                source.assertCurrent();
+                const folder = source.entry.deviceFolder;
+                assertRequiredAgentDeviceFolder(binding, folder);
+                const placedFolder =
+                  activePlacement.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF;
+                if (
+                  placedFolder !== Boolean(folder) ||
+                  (folder && activePlacement.remoteWorkspaceDir !== folder.path)
+                ) {
+                  throw new RequiredWorkerProfileError(
+                    "Active worker workspace differs from the admitted session folder; no fallback.",
+                  );
+                }
+              }
+            : undefined,
           authorizeDispatch: assertPolicyCurrent,
           signal: source.signal,
-          waitForReady: preparation?.waitForReady,
+          waitForReady,
           retainDispatch: preparation?.retainDispatch,
           prepareWorkspace: async (canPrepare) => {
             source.entry = await ensureSessionWorkspaceForPlacement({
@@ -139,12 +216,13 @@ export function createRequiredWorkerSessionPreparation(options: {
               ...source,
               assertCurrent,
               canPrepare,
+              requiredDeviceFolder: requiredAgentDefaultDeviceFolder(binding),
             });
           },
         });
         try {
           placement.assertCurrent();
-          placementReady = preparation?.waitForReady !== false;
+          placementReady = waitForReady !== false;
           return await task(placement.assertCurrent);
         } finally {
           placement.release();

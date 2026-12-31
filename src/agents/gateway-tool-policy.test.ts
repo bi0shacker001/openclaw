@@ -33,6 +33,7 @@ import {
   registerHeadlessToolSearchCatalog,
   resolveToolSearchConfig,
 } from "./tool-search.js";
+import { createNodesTool } from "./tools/nodes-tool.js";
 import { createPresenceTool } from "./tools/presence-tool.js";
 
 const config: OpenClawConfig = {
@@ -271,4 +272,31 @@ describe("required Gateway tool policy", () => {
       }),
     ).toEqual([]);
   });
+});
+
+it("denies unqualified machine controls without altering separately scoped MCP tools", async () => {
+  const mapped: OpenClawConfig = {
+    cloudWorkers: {
+      profiles: {
+        profile: { provider: "device", install: "bundle", settings: { device: "b".repeat(64) } },
+      },
+      requiredAgentDevices: { main: { profileId: "profile", deviceId: "b".repeat(64) } },
+    },
+  };
+  const names = ["nodes", "mobile_ui", "computer", "browser", "terminal", "portal", "gateway"];
+  const allowed = createStubTool("mcp_contextforge_wiki_search");
+  const tools = [...names.map((name) => createStubTool(name)), allowed];
+  expect(applyGatewayToolPolicy(tools, mapped)).toEqual([allowed]);
+  const staleAssertion = createGatewayToolPolicyAssertion(createStubTool("nodes"), {});
+  setRuntimeConfigSnapshot(mapped);
+  expect(() => staleAssertion({ action: "invoke" })).toThrow(
+    "no qualified device-scoped authority",
+  );
+  expect(() => createGatewayToolPolicyAssertion(allowed, mapped)({})).not.toThrow();
+  for (const name of names) {
+    expect(() => createGatewayToolPolicyAssertion(createStubTool(name), mapped)({})).toThrow();
+  }
+  await expect(
+    createNodesTool({ config: mapped }).execute("fixture", { action: "status" }),
+  ).rejects.toThrow("no qualified device-scoped authority");
 });

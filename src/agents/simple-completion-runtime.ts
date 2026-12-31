@@ -50,6 +50,7 @@ import {
 import { resolveProviderModelAuthRoutes } from "./provider-model-route-fence.js";
 import { applyPreparedRuntimeAuthToModel } from "./provider-request-config.js";
 import { protectPreparedProviderRuntimeAuth } from "./provider-runtime-auth-protection.js";
+import { assertMappedWorkerInferenceAuthority } from "./required-worker-inference-authority.js";
 import { materializePreparedRuntimeModel } from "./runtime-plan/materialize-model.js";
 import { prepareAgentRuntimeAuth } from "./runtime-plan/prepare-auth.js";
 import {
@@ -91,10 +92,24 @@ function resolveSimpleCompletionWorkerBlock(
   params: PrepareSimpleCompletionModelParams,
   runtime: PreparedModelRuntimeSnapshot,
 ) {
-  return (
-    requiredWorkerHelperError(runtime.config, Boolean(params.workerInferenceAuthority)) ??
-    requiredWorkerHelperError(params.cfg ?? {}, Boolean(params.workerInferenceAuthority))
-  );
+  const configs = [runtime.config, params.cfg ?? {}];
+  for (const config of configs) {
+    if (
+      config.cloudWorkers?.requiredAgentDevices !== undefined &&
+      assertMappedWorkerInferenceAuthority(
+        params.workerInferenceAuthority?.mapped,
+        config,
+        params.agentId,
+      )
+    ) {
+      continue;
+    }
+    const refused = requiredWorkerHelperError(config, Boolean(params.workerInferenceAuthority));
+    if (refused) {
+      return refused;
+    }
+  }
+  return undefined;
 }
 
 export async function prepareSimpleCompletionModel(

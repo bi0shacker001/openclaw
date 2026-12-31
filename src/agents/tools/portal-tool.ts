@@ -4,6 +4,7 @@ import type {
   PortalSummary,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { ADMIN_SCOPE, WRITE_SCOPE } from "../../gateway/operator-scopes.js";
+import { assertMappedPersonaMachineToolAllowed } from "../gateway-tool-policy.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import type { AnyAgentTool } from "./common.js";
 import {
@@ -59,6 +60,7 @@ export function createAvailablePortalTools(
       parameters: options.workerScoped ? SessionPortalToolSchema : PortalToolSchema,
       outputSchema: PortalOutputSchema,
       execute: async (_toolCallId, rawArgs) => {
+        assertMappedPersonaMachineToolAllowed("portal");
         const params = rawArgs as Record<string, unknown>;
         target?.assertCurrent();
         const action = readToolStringParam(params, "action", { required: true });

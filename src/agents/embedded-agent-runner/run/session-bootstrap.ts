@@ -66,6 +66,7 @@ import {
   AGENT_RUN_SUPERSEDED_ERROR,
   AGENT_RUN_SUPERSEDED_STOP_REASON,
 } from "../../run-termination.js";
+import { currentRequiredWorkerSessionOwner } from "../../session-placement-admission.js";
 import { captureSessionManagerIncognitoBinding } from "../../sessions/session-manager-incognito-scope.js";
 import { redactRunIdentifier } from "../../workspace-run.js";
 import { log } from "../logger.js";
@@ -237,9 +238,17 @@ export async function prepareEmbeddedRunSession(paramsInput: RunEmbeddedAgentInt
   };
   let sessionAdmission: AgentSessionWriterAdmissionSnapshot | undefined;
   const assertWorkerSelection = () =>
-    assertRequiredWorkerSelection(paramsBase.config ?? {}, {
-      agentRuntime: paramsBase.agentHarnessId ?? paramsBase.agentHarnessRuntimeOverride,
-    });
+    assertRequiredWorkerSelection(
+      paramsBase.config ?? {},
+      {
+        agentRuntime: paramsBase.agentHarnessId ?? paramsBase.agentHarnessRuntimeOverride,
+      },
+      currentRequiredWorkerSessionOwner({
+        sessionId: paramsBase.sessionId,
+        agentId: paramsBase.agentId,
+        sessionKey: paramsBase.sessionKey,
+      }),
+    );
   const reader =
     paramsBase.sessionPersistence !== "detached"
       ? getReplyOperationSessionReader(paramsBase.replyOperation)

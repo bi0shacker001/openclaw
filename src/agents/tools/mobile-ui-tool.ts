@@ -9,6 +9,7 @@ import {
   resolveEligibleNodeFromList,
 } from "../../shared/node-resolve.js";
 import { isStringOption } from "../../utils/string-readers.js";
+import { assertMappedPersonaMachineToolAllowed } from "../gateway-tool-policy.js";
 import { stringEnum } from "../schema/typebox.js";
 import { type AnyAgentTool, jsonResult, readToolStringParam, ToolInputError } from "./common.js";
 import { gatewayCallOptionSchemaProperties } from "./gateway-schema.js";
@@ -407,6 +408,7 @@ export function createMobileUiTool(options?: { idempotencyScope?: string }): Any
     parameters: MobileUiToolSchema,
     execute: (toolCallId, args, signal) =>
       serialize(async () => {
+        assertMappedPersonaMachineToolAllowed("mobile_ui");
         signal?.throwIfAborted();
         const input = args as Record<string, unknown>;
         const action = readToolStringParam(input, "action", { required: true });

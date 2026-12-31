@@ -1,4 +1,9 @@
+import { currentRequiredWorkerSessionOwner } from "../../agents/session-placement-admission.js";
 import { getRuntimeConfig } from "../../config/config.js";
+import {
+  resolveRequiredWorkerBinding,
+  resolveRequiredWorkerProfile,
+} from "../../config/required-worker-profile.js";
 import { repositoryChatDispatchCredentialReader } from "../repository-dispatch.js";
 import { DevicePlacementUnavailableError } from "./device-placement-eligibility.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
@@ -51,6 +56,26 @@ export function createWorkerPlacementRedispatch(params: {
     const { profileId, providerId, nodeDeviceId } = previousEnvironment;
     const { sessionId, sessionKey, agentId, executionMode } = placement;
     const identity = { sessionId, sessionKey, agentId, executionMode };
+    const cfg = getRuntimeConfig();
+    if (cfg.cloudWorkers?.requiredAgentDevices !== undefined) {
+      throw new Error(
+        "Persisted worker recovery is not enabled in interactive-only required persona mode; start a new session on the configured device.",
+      );
+    }
+    const owner = currentRequiredWorkerSessionOwner(identity);
+    const binding = resolveRequiredWorkerBinding(cfg, owner);
+    const requiredProfile = resolveRequiredWorkerProfile(cfg, owner);
+    if (
+      binding &&
+      (profileId !== binding.profileId ||
+        providerId !== DEVICE_WORKER_PROVIDER_ID ||
+        nodeDeviceId !== binding.deviceId ||
+        executionMode !== "remote-exec")
+    ) {
+      throw new Error(
+        "Recovered persona placement does not belong to the required device; no fallback.",
+      );
+    }
     let devicePlacement: Awaited<ReturnType<WorkerDevicePlacementRequirementResolver>> | undefined;
     if (nodeDeviceId) {
       if (!params.resolveDevicePlacementRequirement) {
@@ -58,10 +83,21 @@ export function createWorkerPlacementRedispatch(params: {
       }
       devicePlacement = await params.resolveDevicePlacementRequirement(identity);
     }
-    const workers = getRuntimeConfig().cloudWorkers;
+    const currentConfig = getRuntimeConfig();
+    const currentBinding = resolveRequiredWorkerBinding(
+      currentConfig,
+      currentRequiredWorkerSessionOwner(identity),
+    );
+    if (
+      currentBinding?.profileId !== binding?.profileId ||
+      currentBinding?.deviceId !== binding?.deviceId
+    ) {
+      throw new Error("Required persona policy changed during redispatch.");
+    }
+    const workers = currentConfig.cloudWorkers;
     const profileSnapshot = resolveWorkerRetryProfile(previousEnvironment, {
       configured: workers?.profiles?.[profileId],
-      requiredProfile: workers?.requiredProfile,
+      requiredProfile,
       sandboxExec: devicePlacement?.sandboxExec,
     });
     signal?.throwIfAborted();
@@ -76,7 +112,6 @@ export function createWorkerPlacementRedispatch(params: {
         { profileId, providerId, profileSnapshot, executionMode },
         assertCurrent,
       );
-    const requiredProfile = workers?.requiredProfile;
     return await params
       .dispatch(
         {

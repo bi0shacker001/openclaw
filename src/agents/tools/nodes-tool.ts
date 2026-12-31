@@ -11,6 +11,7 @@ import type { OperatorScope } from "../../gateway/method-scopes.js";
 import { resolveNodePairApprovalScopes } from "../../infra/node-pairing-authz.js";
 import { visibleNodes } from "../../shared/ssh-nodes.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
+import { assertMappedPersonaMachineToolAllowed } from "../gateway-tool-policy.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import {
   optionalFiniteNumberSchema,
@@ -205,6 +206,7 @@ export function createNodesTool(options?: {
       "Discover command nodes (including SSH) and control paired devices, including computers, phones, watches, dials, relays, and sensors. Use status to find nodes, describe to inspect advertised commands, and invoke for custom device commands. Status includes active-computer presence. Pairing lifecycle (pending/approve/reject), notify, camera_snap/camera_list/camera_clip (with audio), camera_ptz for physical camera pan/tilt/zoom, photos_latest, screen_snapshot, screen_record video, location_get, notifications_list + notifications_action (open/dismiss/reply), device_status/device_info/device_permissions/device_health, executable lookup (which + bins), generic invoke (fs.listDir returns sub-directories only). File transfer is a separate capability.",
     parameters: NodesToolSchema,
     execute: async (_toolCallId, args) => {
+      assertMappedPersonaMachineToolAllowed("nodes", options?.config);
       const params = args as Record<string, unknown>;
       const action = readToolStringParam(params, "action", { required: true });
       const gatewayOpts = readGatewayCallOptions(params);
