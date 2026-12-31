@@ -81,6 +81,9 @@ overrides:
   tar: 8.0.5
   tough-cookie: 6.0.2
   "tsdown>rolldown-plugin-dts": 0.28.8
+  # rolldown 1.2.18 emits illegal instructions on older x64 CPUs without BMI2.
+  # Drop this override once tsdown resolves a fixed rolldown release.
+  "rolldown@1.2.18": 1.2.19
   # Keep both Lit analyzers on the same classic compiler until they support native TS7.
   "web-component-analyzer@2.0.0>typescript": 6.0.3
   "zca-js@2.2.0>tough-cookie": 6.0.2
