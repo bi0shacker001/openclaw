@@ -283,7 +283,16 @@ fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-
     );
   });
 
-  it("uses the native prepared package manager to stamp and pack only a disposable qualified Dev source worktree", async () => {
+  it.each([
+    {
+      name: "uses the native prepared package manager to stamp and pack only a disposable qualified Dev source worktree",
+      archiveFails: false,
+    },
+    {
+      name: "reports a failed native package archive step with its diagnostics",
+      archiveFails: true,
+    },
+  ])("$name", async ({ archiveFails }) => {
     const target = await repository(false, ">=1", false, undefined, undefined, "2026.12.24-beta.3");
     const git = async (...args: string[]) =>
       (await exec("git", ["-C", target.checkout, ...args])).stdout.trim();
@@ -314,6 +323,7 @@ fs.writeFileSync('dist/build-info.json',JSON.stringify({
 import fs from 'node:fs';import path from 'node:path';
 const args=process.argv.slice(2);
 if (!args.includes('--skip-build') || !args.includes('--allow-unreleased-changelog')) process.exit(2);
+${archiveFails ? "console.error('fixture archive failed'); process.exit(3);" : ""}
 fs.writeFileSync(path.join(args[args.indexOf('--output-dir')+1],args[args.indexOf('--output-name')+1]),"fixture native package");
 `,
     );
@@ -346,6 +356,14 @@ process.exit(result.status??1);
       forkDevQualification: metadataCommit,
       buildPackage: true,
     });
+    if (archiveFails) {
+      expect(outcome).toMatchObject({
+        ok: false,
+        reason: "package-archive-failed",
+        stderrTail: expect.stringContaining("fixture archive failed"),
+      });
+      return;
+    }
     expect(outcome, outcome.ok ? undefined : outcome.stderrTail).toMatchObject({
       ok: true,
       version: forkVersion,

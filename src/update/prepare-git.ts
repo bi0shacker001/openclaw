@@ -313,8 +313,9 @@ export async function prepareGit(params: {
     }
     if (params.buildPackage) {
       const archivePath = path.join(params.staging, "openclaw.tgz");
-      await run(
-        "package:archive",
+      reason = "package-archive-failed";
+      await params.onStep?.("package:archive", "in_progress");
+      const result = await runCommand(
         [
           "pnpm",
           "exec",
@@ -327,9 +328,12 @@ export async function prepareGit(params: {
           "--output-name",
           "openclaw.tgz",
         ],
-        releaseRoot,
-        pnpmEnv,
+        { cwd: releaseRoot, env: pnpmEnv },
       );
+      if (result.code !== 0 || result.killed || result.signal) {
+        throw new Error(result.stderr || result.stdout || `package:archive exited ${result.code}`);
+      }
+      await params.onStep?.("package:archive", "completed");
       const archive = await fs.stat(archivePath);
       if (!archive.isFile() || archive.size === 0) {
         throw new Error("Native Dev package build produced no archive.");
