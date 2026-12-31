@@ -24,7 +24,7 @@ const workflow = parse(source) as {
 };
 const mode = workflow.jobs.revisions.steps.find((step) => step.id === "release_mode")!.run!;
 const publish = workflow.jobs.publish.steps.find(
-  (step) => step.name === "Publish the successful branch tip",
+  (step) => step.name === "Qualify the successful develop tip",
 )!.run!;
 
 it.each([
@@ -60,7 +60,7 @@ it("checks for a new upstream beta or pending work only on ordinary canonical pu
   const revisions = workflow.jobs.revisions;
   const common = {
     repository: "bi0shacker001/openclaw",
-    ref: "refs/heads/omw/develop",
+    ref: "refs/heads/develop",
     eventName: "push" as const,
     runAttempt: 1,
   };
@@ -174,6 +174,7 @@ it("adds ordinary pushed revisions and native clean picks exactly once, includin
         COMMITS: JSON.stringify(sync),
         TARGET: expected.at(-1)!,
         CARRIER: "false",
+        RELEASE_CHANNEL: "",
       },
     });
     expect(result.status, result.stderr).toBe(0);
@@ -190,12 +191,12 @@ it("publishes qualified Dev metadata with native ordinary fast-forward Git refs 
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
   git(root, "init", "-q", "--bare", bare);
-  const ref = "refs/heads/omw/dev-qualified";
+  const ref = "refs/notes/omw/dev-qualified";
   const block = publish.slice(
     publish.indexOf('metadata_repo="$RUNNER_TEMP'),
     publish.indexOf('echo "Qualified fork Dev source'),
   );
-  const write = (run: number, previous: string) => {
+  const write = (run: number, previous: string, previousRef = ref) => {
     const runner = join(root, "runner-" + run);
     mkdirSync(runner);
     const metadata = JSON.stringify({
@@ -220,6 +221,7 @@ it("publishes qualified Dev metadata with native ordinary fast-forward Git refs 
           GITHUB_SERVER_URL: "file://" + root,
           GH_REPO: "fixture",
           dev_ref: ref,
+          previous_ref: previousRef,
           metadata,
           previous,
         },
@@ -232,12 +234,15 @@ it("publishes qualified Dev metadata with native ordinary fast-forward Git refs 
     return sha;
   };
   const first = write(33, "");
-  const second = write(34, first);
+  const oldRef = "refs/heads/omw/dev-qualified";
+  git(bare, "update-ref", oldRef, first);
+  git(bare, "update-ref", "-d", ref, first);
+  const second = write(34, first, oldRef);
   expect(git(bare, "rev-parse", second + "^")).toBe(first);
-  expect(git(bare, "for-each-ref", "--format=%(refname)")).toBe(ref);
-  expect(publish).toContain("release_mode=(--prerelease --latest=false)");
-  expect(publish).toContain('[[ "$version" == "$beta.omw.$GITHUB_RUN_NUMBER" ]]');
-  expect(publish).toContain("Compatibility bridge already published");
+  expect(git(bare, "rev-parse", oldRef)).toBe(first);
+  expect(git(bare, "for-each-ref", "--format=%(refname)")).toBe(oldRef + "\n" + ref);
+  expect(publish).not.toContain("gh release create");
+  expect(publish).toContain("refs/notes/omw/dev-qualified");
 });
 
 it("automatically builds one full-name beta after the bridge even on a zero-change scheduled run", () => {
@@ -316,6 +321,7 @@ it("adds exactly one legacy-only carrier to the native matrix and retries the ex
         COMMITS: JSON.stringify(commits),
         TARGET: tip,
         CARRIER: carrier,
+        RELEASE_CHANNEL: "",
       },
     });
     expect(result.status, result.stderr).toBe(0);
@@ -323,70 +329,41 @@ it("adds exactly one legacy-only carrier to the native matrix and retries the ex
   }
 });
 
-it("only publishes the tested legacy node carrier alongside the exact full Beta and never as Latest", () => {
-  const step = workflow.jobs.publish.steps.find(
-    (step) => step.name === "Publish the legacy-only node supervisor compatibility carrier",
-  )!.run!;
-  const root = tempDirs.make("node-compatibility-publish-");
-  const archive = join(root, "node-compatibility"),
-    pkg = join(root, "package");
-  mkdirSync(archive);
-  mkdirSync(join(pkg, "dist"), { recursive: true });
-  const target = "a".repeat(40),
-    sourceCommit = "b".repeat(40),
-    beta = "2026.12.24-beta.3";
-  const carrier = "2026.12.24-omw.40",
-    modern = "v2026.12.24-beta.3.omw.41";
-  writeFileSync(join(pkg, "package.json"), JSON.stringify({ name: "openclaw", version: carrier }));
-  writeFileSync(
-    join(pkg, "dist", "build-info.json"),
-    JSON.stringify({ commit: target, version: carrier }),
-  );
-  execFileSync("tar", ["-czf", join(archive, "openclaw.tgz"), "-C", root, "package"]);
-  const args = join(root, "release-args");
-  const stub = `gh() {
-    if [[ "$1" == "release" && "$2" == "view" && "$3" == "$MODERN" ]]; then
-      printf '{"isDraft":false,"isPrerelease":true,"targetCommitish":"%s","tagName":"%s"}\n' "$TARGET" "$MODERN"; return
-    fi
-    if [[ "$1" == "release" && "$2" == "view" && -s "$RELEASE_ARGS" ]]; then
-      printf '{"isDraft":false,"isPrerelease":false,"targetCommitish":"%s","tagName":"%s"}\\n' "$TARGET" "$3"; return
-    fi
-    if [[ "$1" == "release" && "$2" == "view" ]]; then return 1; fi
-    if [[ "$1" == "release" && "$2" == "create" ]]; then printf '%s\n' "$@" > "$RELEASE_ARGS"; return; fi
-    if [[ "$*" == *"git/ref/heads/omw/develop"* ]]; then printf '%s\n' "$TARGET"; return; fi
-    if [[ "$*" == *"commits/v"* ]]; then printf '%s\n' "$SOURCE_COMMIT"; return; fi
-    if [[ "$*" == *"contents/package.json"* ]]; then printf '{"version":"%s"}' "$BETA" | base64 -w0; return; fi
-    if [[ "$*" == *"releases?per_page=100"* ]]; then return; fi
-    if [[ "$*" == *"releases/latest"* ]]; then printf 'v2026.12.24-omw.34\\n'; return; fi
-    return 1
+it("publishes only the approved release branches, with explicit stable approval", () => {
+  const release = workflow.jobs.release;
+  const common = {
+    repository: "bi0shacker001/openclaw",
+    eventName: "push" as const,
+    runAttempt: 1,
+    additionalNeeds: { package: { result: "success", outputs: {} } },
+  };
+  for (const branch of ["develop", "main", "omw/develop", "omw/testing", "stable"]) {
+    expect(evaluateWorkflowCondition(release.if!, { ...common, ref: "refs/heads/" + branch })).toBe(
+      false,
+    );
   }
-  curl() { printf '{"beta":"%s"}\n' "$BETA"; }
-  `;
-  const result = runWorkflowShellScript(stub + step, {
-    cwd: root,
-    linuxWorkflow: true,
-    env: {
-      ...process.env,
-      GITHUB_REPOSITORY: "fixture/repo",
-      GITHUB_RUN_NUMBER: "41",
-      GITHUB_RUN_ID: "123",
-      GITHUB_SERVER_URL: "https://github.com",
-      TARGET: target,
-      SOURCE_COMMIT: sourceCommit,
-      BETA: beta,
-      MODERN: modern,
-      RELEASE_ARGS: args,
-    },
-  });
-  expect(result.status, result.stderr).toBe(0);
-  const published = readFileSync(args, "utf8");
-  expect(published).toContain("v" + carrier);
-  expect(published).toContain("--latest=false");
-  expect(published).not.toContain("--prerelease");
-  expect(published).toContain("OMW node supervisor compatibility carrier");
-  expect(published).toContain(modern);
-  expect(published).toContain(target);
-  expect(readFileSync(join(archive, "SHA256SUMS"), "utf8")).toMatch(/^[a-f0-9]{64}  openclaw.tgz/);
+  for (const branch of ["unstable", "testing"]) {
+    expect(evaluateWorkflowCondition(release.if!, { ...common, ref: "refs/heads/" + branch })).toBe(
+      true,
+    );
+  }
+  expect(
+    evaluateWorkflowCondition(release.if!, {
+      ...common,
+      eventName: "workflow_dispatch",
+      ref: "refs/heads/stable",
+      inputs: { publish_stable: true },
+    }),
+  ).toBe(true);
+  expect(
+    evaluateWorkflowCondition(release.if!, {
+      ...common,
+      eventName: "workflow_dispatch",
+      ref: "refs/heads/stable",
+      inputs: { publish_stable: false },
+    }),
+  ).toBe(false);
+  expect(release.steps.some((step) => step.run?.includes("gh release create"))).toBe(true);
 });
 
 it("qualifies both real artifacts and the exact old release before either publication, only for the one carrier", () => {
@@ -397,13 +374,9 @@ it("qualifies both real artifacts and the exact old release before either public
   const check = steps[index];
   expect(index).toBeGreaterThan(0);
   expect(index).toBeLessThan(
-    steps.findIndex((step) => step.name === "Publish the successful branch tip"),
+    steps.findIndex((step) => step.name === "Qualify the successful develop tip"),
   );
-  expect(index).toBeLessThan(
-    steps.findIndex(
-      (step) => step.name === "Publish the legacy-only node supervisor compatibility carrier",
-    ),
-  );
+  expect(steps.some((step) => step.run?.includes("gh release create"))).toBe(false);
   expect(check.if).toBe("needs.revisions.outputs.node_carrier == 'true'");
   expect(check.run).toContain("d48d1666dab708eb084ccae47035cfad2c65f3d3bece01760b915db0d9bb4945");
   expect(check.run).toContain("7f02586af2aa93ababa74499e1d7f84cdce53e64");

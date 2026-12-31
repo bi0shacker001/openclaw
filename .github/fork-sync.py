@@ -6,8 +6,9 @@ import re
 import subprocess
 import sys
 
-CHANNEL = "refs/heads/omw/develop"
-STATE = "refs/heads/omw/sync-state"
+CHANNEL = "refs/heads/develop"
+STATE = "refs/notes/omw/sync-state"
+LEGACY_STATE = "refs/heads/omw/sync-state"
 WORKFLOWS = ".github/workflows"
 
 
@@ -207,12 +208,16 @@ def main(base, upstream, beta):
     if git("symbolic-ref", "-q", "HEAD", check=False).returncode != 1 or read("status", "--porcelain"):
         raise RuntimeError("Expected a clean detached runner")
     git("merge-base", "--is-ancestor", oid(base), start)
-    previous = read("ls-remote", "origin", STATE)
+    state_ref = STATE
+    previous = read("ls-remote", "origin", state_ref)
+    if not previous:
+        state_ref = LEGACY_STATE
+        previous = read("ls-remote", "origin", state_ref)
     parent = []
     state = dict(frontier=[base], pending={}, tip=start)
     if previous:
         old = oid(previous.split()[0])
-        git("fetch", "--no-tags", "origin", STATE)
+        git("fetch", "--no-tags", "origin", state_ref)
         if read("rev-parse", "FETCH_HEAD") != old:
             raise RuntimeError("Concurrent sync")
         parent = ["-p", old]
@@ -263,6 +268,8 @@ def main(base, upstream, beta):
             print(f"::warning::{sha} has no isolated merge delta. Retrying next sync.")
     complete = not read("rev-list", "-1", tip, "--not", *sorted(frontier))
     if not new and not builds and pending == state["pending"] and state.get("beta") == beta:
+        if previous and state_ref == LEGACY_STATE:
+            git("push", "origin", old+":"+STATE)
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print("commits=[]", file=output)
             print("tip="+start, file=output)

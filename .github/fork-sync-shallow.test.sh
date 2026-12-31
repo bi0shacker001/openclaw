@@ -19,15 +19,15 @@ for i in range(2,2302):
 f.write(b'done\n')
 PY
 base=$(git rev-parse HEAD~10)
-git switch -qc omw/develop
+git switch -qc develop
 echo fork > fork; git add fork; git commit -qm fork
 fork=$(git rev-parse HEAD)
-git clone -q --bare --single-branch --branch omw/develop . "$work/fork"
+git clone -q --bare --single-branch --branch develop . "$work/fork"
 git switch -q main
 echo official > official; git add official; git commit -qm official
 git tag v2026.12.24-beta.3
 official=$(git rev-parse HEAD)
-git clone -q --depth=1 --branch omw/develop "file://$work/fork" "$work/runner"
+git clone -q --depth=1 --branch develop "file://$work/fork" "$work/runner"
 cd "$work/runner"; git switch -q --detach
 git fetch --deepen=64 --no-tags origin "$fork"
 git merge-base --is-ancestor "$base" HEAD
@@ -37,20 +37,20 @@ test "$(git rev-parse --is-shallow-repository)" = true
 test "$(git rev-list --count HEAD)" -lt 2300
 test "$(cat official)" = official
 test "$(cat fork)" = fork
-state=$(git --git-dir="$work/fork" log -1 --format=%B omw/sync-state)
+state=$(git --git-dir="$work/fork" log -1 --format=%B refs/notes/omw/sync-state)
 python3 - "$state" "$official" "$(git rev-parse HEAD)" <<'PY'
 import json,sys
 s=json.loads(sys.argv[1]); assert s['complete'] and s['upstream']==sys.argv[2] and s['tip']==sys.argv[3] and not s['pending']
 assert len(s['results'])==11 and list(s['results'].values()).count('already-integrated')==10
 PY
-checkpoint=$(git --git-dir="$work/fork" rev-parse omw/sync-state)
-remote=$(git --git-dir="$work/fork" rev-parse omw/develop)
+checkpoint=$(git --git-dir="$work/fork" rev-parse refs/notes/omw/sync-state)
+remote=$(git --git-dir="$work/fork" rev-parse develop)
 # Disconnected next official tag must never be treated as a complete frontier.
 (cd "$work/upstream"; git switch -q --orphan disconnected; echo '{"version":"2026.12.24-beta.4"}' > package.json; git add package.json; git commit -qm disconnected; git tag v2026.12.24-beta.4)
 : > "$GITHUB_OUTPUT"
 if python3 -I "$here/fork-sync.py" "$base" "file://$work/upstream" 2026.12.24-beta.4; then echo 'incorrectly accepted disconnected source';exit 1;fi
-test "$checkpoint" = "$(git --git-dir="$work/fork" rev-parse omw/sync-state)"
-test "$remote" = "$(git --git-dir="$work/fork" rev-parse omw/develop)"
+test "$checkpoint" = "$(git --git-dir="$work/fork" rev-parse refs/notes/omw/sync-state)"
+test "$remote" = "$(git --git-dir="$work/fork" rev-parse develop)"
 test ! -s "$GITHUB_OUTPUT"
 echo 'PASS: bounded history remains shallow; complete exact frontier and atomic source preserved; disconnected traversal fails without changing either remote ref.'
 # A common ancestor alone isn't sufficient: a merge side may still cut off new source history.

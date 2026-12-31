@@ -1,7 +1,7 @@
 name: Fork package
 on:
   push:
-    branches: ['**']
+    branches: [develop, unstable, testing, stable]
   workflow_dispatch:
     inputs:
       sync_beta:
@@ -20,11 +20,11 @@ permissions:
 
 # Develop is the integration line. Only these upstream-based branches publish.
 env:
-  RELEASE_CHANNEL: ${{ github.ref == 'refs/heads/omw/stable' && 'stable' || github.ref == 'refs/heads/omw/testing' && 'testing' || github.ref == 'refs/heads/omw/unstable' && 'unstable' || '' }}
+  RELEASE_CHANNEL: ${{ github.ref == 'refs/heads/stable' && 'stable' || github.ref == 'refs/heads/testing' && 'testing' || github.ref == 'refs/heads/unstable' && 'unstable' || '' }}
 
 jobs:
   push_beta_probe:
-    if: github.event_name == 'push' && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/omw/develop' && github.actor != 'github-actions[bot]' && !github.event.deleted
+    if: github.event_name == 'push' && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/develop' && github.actor != 'github-actions[bot]' && !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 1
     outputs:
@@ -42,9 +42,15 @@ jobs:
             echo "::warning::Could not read official beta; ordinary source package will continue"
             exit 0
           fi
-          if ! checkpoint=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/omw/sync-state" --jq '.[] | select(.ref == "refs/heads/omw/sync-state") | .object.sha'); then
+          if ! checkpoint=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/notes/omw/sync-state" --jq '.[] | select(.ref == "refs/notes/omw/sync-state") | .object.sha'); then
             echo "::warning::Could not read beta checkpoint; ordinary source package will continue"
             exit 0
+          fi
+          if [[ -z "$checkpoint" ]]; then
+            if ! checkpoint=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/heads/omw/sync-state" --jq '.[] | select(.ref == "refs/heads/omw/sync-state") | .object.sha'); then
+              echo "::warning::Could not read legacy beta checkpoint"
+              exit 0
+            fi
           fi
           if [[ -z "$checkpoint" ]]; then
             echo required=true >> "$GITHUB_OUTPUT"
@@ -62,7 +68,7 @@ jobs:
 
   sync:
     needs: push_beta_probe
-    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.sync_beta) || (github.event_name == 'push' && needs.push_beta_probe.outputs.required == 'true')) && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/omw/develop' }}
+    if: ${{ !cancelled() && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.sync_beta) || (github.event_name == 'push' && needs.push_beta_probe.outputs.required == 'true')) && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/develop' }}
     runs-on: ubuntu-latest
     concurrency: fork-sync
     permissions:
@@ -103,7 +109,7 @@ jobs:
           beta=$(curl -fsS --retry 3 https://registry.npmjs.org/-/package/openclaw/dist-tags | jq -er .beta)
           [[ "$beta" =~ ^[0-9]{4}\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]
           gh api "repos/openclaw/openclaw/releases/tags/v$beta" --jq '.prerelease and (.draft | not)' | grep -qx true
-          git cat-file blob 78a39770e41519865077f1c044de0b0eff53b909 | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git "$beta"
+          git cat-file blob a22265f5f9b8c6499e513a4476b20d504b1d4dbf | python3 -I - 47659a77dc60c6a21753c98d0ad9365ca0c3ffdb https://github.com/openclaw/openclaw.git "$beta"
 
   revisions:
     needs: sync
@@ -158,7 +164,7 @@ jobs:
           jq -Rrsc '"commits=" + (split("\n") | map(select(length>0)) | tojson)' "$RUNNER_TEMP/revisions" >> "$GITHUB_OUTPUT"
 
       - id: carrier_mode
-        if: steps.release_mode.outputs.has_modern == 'true' && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/omw/develop'
+        if: steps.release_mode.outputs.has_modern == 'true' && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/develop'
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ needs.sync.outputs.tip || github.sha }}
@@ -262,7 +268,7 @@ jobs:
 
   publish:
     needs: [revisions, package]
-    if: ${{ !cancelled() && needs.package.result == 'success' && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/omw/develop' }}
+    if: ${{ !cancelled() && needs.package.result == 'success' && github.repository == 'bi0shacker001/openclaw' && github.ref == 'refs/heads/develop' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -339,12 +345,17 @@ jobs:
           else
             [[ "$version" == "$source_version.omw.$GITHUB_RUN_NUMBER" ]]
           fi
-          tip=$(gh api "repos/$GH_REPO/git/ref/heads/omw/develop" --jq .object.sha)
+          tip=$(gh api "repos/$GH_REPO/git/ref/heads/develop" --jq .object.sha)
           if [[ "$tip" != "$TARGET" ]]; then echo "Superseded by $tip"; exit 0; fi
           digest=$(sha256sum openclaw.tgz | cut -d' ' -f1)
           metadata=$(jq -cn --arg sourceCommit "$TARGET" --arg sourceVersion "$source_version" --arg version "$version" --argjson runNumber "$GITHUB_RUN_NUMBER" --argjson workflowRunId "$GITHUB_RUN_ID" --arg archiveSha256 "$digest" '{sourceCommit:$sourceCommit,sourceVersion:$sourceVersion,version:$version,runNumber:$runNumber,workflowRunId:$workflowRunId,archiveSha256:$archiveSha256}')
-          dev_ref=refs/heads/omw/dev-qualified
-          previous=$(gh api "repos/$GH_REPO/git/matching-refs/heads/omw/dev-qualified" --jq '.[] | select(.ref == "refs/heads/omw/dev-qualified") | .object.sha')
+          dev_ref=refs/notes/omw/dev-qualified
+          previous_ref="$dev_ref"
+          previous=$(gh api "repos/$GH_REPO/git/matching-refs/notes/omw/dev-qualified" --jq '.[] | select(.ref == "refs/notes/omw/dev-qualified") | .object.sha')
+          if [[ -z "$previous" ]]; then
+            previous_ref=refs/heads/omw/dev-qualified
+            previous=$(gh api "repos/$GH_REPO/git/matching-refs/heads/omw/dev-qualified" --jq '.[] | select(.ref == "refs/heads/omw/dev-qualified") | .object.sha')
+          fi
           # Use an ordinary native Git metadata-only commit/ref update. No extra credentials.
           metadata_repo="$RUNNER_TEMP/openclaw-dev-qualification"
           git init -q "$metadata_repo"
@@ -356,7 +367,7 @@ jobs:
           if [[ -n "$previous" ]]; then
             previous_run=$(gh api "repos/$GH_REPO/git/commits/$previous" --jq .message | jq -er .runNumber)
             if (( previous_run > GITHUB_RUN_NUMBER )); then echo "Superseded qualification"; exit 0; fi
-            git -C "$metadata_repo" fetch --depth=1 --no-tags origin "$dev_ref"
+            git -C "$metadata_repo" fetch --depth=1 --no-tags origin "${previous_ref:-$dev_ref}"
             test "$(git -C "$metadata_repo" rev-parse FETCH_HEAD)" = "$previous"
             parent=(-p "$previous")
           fi
@@ -367,7 +378,7 @@ jobs:
           echo "Qualified fork Dev source $TARGET as $version"
   release:
     needs: [revisions, package]
-    if: ${{ !cancelled() && needs.package.result == 'success' && github.repository == 'bi0shacker001/openclaw' && ((github.ref == 'refs/heads/omw/stable' && github.event_name == 'workflow_dispatch' && inputs.publish_stable == true) || ((github.ref == 'refs/heads/omw/testing' || github.ref == 'refs/heads/omw/unstable') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))) }}
+    if: ${{ !cancelled() && needs.package.result == 'success' && github.repository == 'bi0shacker001/openclaw' && ((github.ref == 'refs/heads/stable' && github.event_name == 'workflow_dispatch' && inputs.publish_stable == true) || ((github.ref == 'refs/heads/testing' || github.ref == 'refs/heads/unstable') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch'))) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -398,7 +409,7 @@ jobs:
           if [[ "$base" == *-* ]]; then version="$base.omw.$revision"; else version="$base-omw.$revision"; fi
           tar -xOzf openclaw.tgz package/package.json | jq -e --arg version "$version" '.name == "openclaw" and .version == $version'
           tar -xOzf openclaw.tgz package/dist/build-info.json | jq -e --arg target "$TARGET" --arg version "$version" '.commit == $target and .version == $version'
-          tip=$(gh api "repos/$GH_REPO/git/ref/heads/omw/$RELEASE_CHANNEL" --jq .object.sha)
+          tip=$(gh api "repos/$GH_REPO/git/ref/heads/$RELEASE_CHANNEL" --jq .object.sha)
           if [[ "$tip" != "$TARGET" ]]; then echo "Superseded by $tip"; exit 0; fi
           tag="v$version"
           existing=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[] | select(.ref == "refs/tags/'"$tag"'") | .object.sha')
