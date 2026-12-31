@@ -395,6 +395,7 @@ export async function startNativeNodeUpdate(
     );
   }
   if (check) return waitForPackage(context, session, result);
+  return undefined;
 }
 
 function finishNativeCompatibilityUpdate(
@@ -439,6 +440,7 @@ function finishNativeCompatibilityUpdate(
     }
     const id = await dispatchPackage(context, current, desired, check);
     if (check) return waitForPackage(context, current, id);
+    return undefined;
   })();
   if (check) return pending;
   void pending
