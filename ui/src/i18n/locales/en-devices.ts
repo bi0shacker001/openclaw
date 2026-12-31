@@ -142,6 +142,11 @@ const enDevices = {
       updateTarget: "Target version: {version}",
       updateNode: "Update node",
       updateNodeName: "Update node {name}",
+      updateCurrent: "Up to date",
+      forceUpdateNode: "Force update",
+      forceUpdateNodeName: "Force update node {name}",
+      forceUpdateHint:
+        "Reinstalls version {version} on this node. Use it when the node already runs this version but still misbehaves.",
       versionDrift: "Version drift",
       versionDriftTitle:
         "Device {nodeVersion}; Gateway {gatewayVersion}. A matching release may not be available.",

@@ -55,7 +55,8 @@ export type DevicesProps = Omit<
   onNodeApprove: (requestId: string) => void;
   onNodeReject: (requestId: string) => void;
   onInventoryRemove: (entry: InventoryRemovalRequest) => void;
-  onNodeUpdate: (nodeId: string) => void;
+  /** `force` reinstalls the exact Gateway version the node already runs. */
+  onNodeUpdate: (nodeId: string, options?: { force: true }) => void;
   onNodeRoleConvert?: (request: import("./node-role-conversion.ts").NodeRoleRequest) => void;
   /** Resolves the verified child payload, or undefined for any refused/stale/failed call. */
   onManagedGatewayInvoke?: (request: ManagedGatewayInvokeRequest) => Promise<unknown | undefined>;

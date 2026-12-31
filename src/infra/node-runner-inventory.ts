@@ -109,6 +109,7 @@ const WorkerHost = z
         .nullable()
         .optional(),
       forkSourceTransition: z.literal(true).optional(),
+      forceReinstall: z.literal(true).optional(),
       capacity: CapacitySnapshot,
       bundlePrewarm: z.literal(WORKER_BUNDLE_PREWARM_VERSION).optional(),
       bundleRetention: z.literal(NODE_WORKER_BUNDLE_RETENTION_VERSION).optional(),

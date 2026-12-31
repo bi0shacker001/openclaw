@@ -231,6 +231,79 @@ describe("Devices inventory actions", () => {
     },
   );
 
+  it.each([
+    ["an admin on a current node", true, true, true],
+    ["a non-admin", false, true, false],
+    ["an offline node", true, false, false],
+  ])(
+    "offers Force update only to eligible callers (%s)",
+    async (_label, admin, connected, offered) => {
+      const node = {
+        nodeId: "current-node",
+        displayName: "Current node",
+        connected,
+        paired: true,
+        coreVersion: "2026.12.21",
+        forceUpdateSupported: connected ? (true as const) : undefined,
+      };
+      const failed = {
+        ...node,
+        updateStatus: {
+          requestId: "force-1",
+          phase: "failed" as const,
+          reason: "The previous version was restored.",
+          targetVersion: "2026.12.21",
+        },
+      };
+      let requested = false;
+      const request = vi.fn(async (method: string, _params?: unknown) => {
+        if (method === "node.update") {
+          requested = true;
+          return { nodeId: node.nodeId, requestId: "force-1" };
+        }
+        if (method === "node.list") return { nodes: [requested ? failed : node] };
+        return responseFor(method);
+      });
+      const { client } = clientFor(request);
+      const fixture = gatewayFixture(
+        gatewaySnapshot(
+          client,
+          true,
+          ["node.update"],
+          admin
+            ? ["operator.admin", "operator.read", "operator.pairing"]
+            : ["operator.read", "operator.pairing"],
+          undefined,
+          "2026.12.21",
+        ),
+      );
+      const page = mountPage(fixture, { nodes: [node] });
+      openDeviceDisclosures(page.container);
+      const force = () =>
+        page.container.querySelector<HTMLButtonElement>(
+          'button[aria-label="Force update node Current node"]',
+        );
+      if (!offered) {
+        await waitForSolid(() => expect(page.container.textContent).toContain("Current node"));
+        expect(force()).toBeNull();
+        expect(request.mock.calls.some(([method]) => method === "node.update")).toBe(false);
+        return;
+      }
+      await waitForSolid(() => expect(force()?.disabled).toBe(false));
+      expect(
+        page.container.querySelector('button[aria-label="Update node Current node"]'),
+      ).toBeNull();
+      force()?.click();
+      await waitForSolid(() => {
+        expect(page.container.textContent).toContain("Update failed");
+        expect(page.container.textContent).toContain("The previous version was restored.");
+      });
+      expect(request.mock.calls.filter(([method]) => method === "node.update")).toEqual([
+        ["node.update", { nodeId: node.nodeId, force: true }],
+      ]);
+    },
+  );
+
   describe("managed subordinate Gateway panel", () => {
     const LIFECYCLE = "gateway.lifecycle.v1";
     const ADMIN = "gateway.admin.v1";

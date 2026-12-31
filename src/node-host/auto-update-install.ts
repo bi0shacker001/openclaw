@@ -71,6 +71,8 @@ type NodeUpdateParams = {
   stateDir: string;
   signal?: AbortSignal;
   devSource?: ForkDevSourcePin | null;
+  /** Install a new generation even when a verified one for this exact release is retained. */
+  reinstall?: true;
 };
 export async function prepareNodeRuntimeUpdate(
   params: NodeUpdateParams,
@@ -465,6 +467,13 @@ async function prepareRuntime(
     });
   };
 
+  if (params.reinstall) {
+    const fresh = await prepareGeneration(`${runtimeRoot}-${randomUUID()}`);
+    if ("invalidRuntime" in fresh) {
+      throw new Error(fresh.invalidRuntime);
+    }
+    return fresh;
+  }
   const initial = await prepareGeneration(runtimeRoot);
   if (!("invalidRuntime" in initial)) {
     return initial;

@@ -5,7 +5,11 @@ import { prepareDevicePairingBinding } from "../infra/device-pairing-binding.js"
 import type { DevicePairingBinding } from "../infra/device-pairing-read.types.js";
 import * as pairingReads from "../infra/device-pairing-store-readonly.js";
 import type { PairedDevice } from "../infra/device-pairing.types.js";
-import { NODE_UPDATE_COMMAND, NODE_WORKER_PRIVATE_COMMANDS } from "../infra/node-commands.js";
+import {
+  NODE_LAUNCHER_REFRESH_COMMAND,
+  NODE_UPDATE_COMMAND,
+  NODE_WORKER_PRIVATE_COMMANDS,
+} from "../infra/node-commands.js";
 import {
   NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE,
   type NodeWorkerHostDeclaration,
@@ -176,6 +180,92 @@ it.each([
     expect(node.issues?.[0]?.code).toBe(updateRequired ? "update-required" : undefined);
     expect(node.updateSupported).toBe(updateSupported);
     expect(node.roleConversionSupported).toBe(version === "2026.1.1" ? updateSupported : undefined);
+  },
+);
+
+const managedPersona = {
+  workerType: "managed",
+  agentId: "agent-1",
+  workspacePath: "/work/agent-1",
+} as const;
+const managedHost = (forceReinstall: boolean): NodeWorkerHostDeclaration => ({
+  enabled: true,
+  persona: managedPersona,
+  capacity: { total: 1, available: 1 },
+  ...(forceReinstall ? { forceReinstall: true as const } : {}),
+});
+
+it.each([
+  ["proves forceReinstall", VERSION, [NODE_UPDATE_COMMAND], managedHost(true), true],
+  [
+    "has no forceReinstall but the native launcher can refresh",
+    VERSION,
+    [NODE_UPDATE_COMMAND, NODE_LAUNCHER_REFRESH_COMMAND],
+    managedHost(false),
+    true,
+  ],
+  [
+    "has no forceReinstall and no launcher refresh",
+    VERSION,
+    [NODE_UPDATE_COMMAND],
+    managedHost(false),
+    undefined,
+  ],
+  ["has not reported managed runner proof", VERSION, [NODE_UPDATE_COMMAND], undefined, undefined],
+  [
+    "reports a runner that is not managed",
+    VERSION,
+    [NODE_UPDATE_COMMAND],
+    { enabled: true, capacity: { total: 1, available: 1 }, forceReinstall: true },
+    undefined,
+  ],
+  ["lacks the update command", VERSION, [], managedHost(true), undefined],
+  ["is older", "2026.1.1", [NODE_UPDATE_COMMAND], managedHost(true), undefined],
+  ["is newer", "2099.1.1", [NODE_UPDATE_COMMAND], managedHost(true), undefined],
+  ["has an unknown version", "unknown-build", [NODE_UPDATE_COMMAND], managedHost(true), undefined],
+] as const)(
+  "offers a forced reinstall only to a connected managed node on exactly the Gateway version: it %s",
+  async (_label, version, sessionCommandsCeiling, workerHost, forceUpdateSupported) => {
+    const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [
+      { version, sessionCommandsCeiling: [...sessionCommandsCeiling] },
+    ]);
+    if (workerHost) {
+      await publishRunner(fixture, workerHost as NodeWorkerHostDeclaration);
+    }
+    const node = expectDefined((await fixture.read()).nodes[0], "catalog node");
+    expect(node.forceUpdateSupported).toBe(forceUpdateSupported);
+  },
+);
+
+it.each([
+  ["proves forceReinstall", [NODE_UPDATE_COMMAND], true, NODE_UPDATE_COMMAND],
+  [
+    "relies on the native launcher refresh",
+    [NODE_UPDATE_COMMAND, NODE_LAUNCHER_REFRESH_COMMAND],
+    false,
+    NODE_UPDATE_COMMAND,
+  ],
+  [
+    "relies on the native launcher refresh without its command allowed",
+    [NODE_UPDATE_COMMAND, NODE_LAUNCHER_REFRESH_COMMAND],
+    false,
+    NODE_LAUNCHER_REFRESH_COMMAND,
+  ],
+])(
+  "stops offering a forced reinstall while Gateway policy denies it: node %s",
+  async (_label, sessionCommandsCeiling, forceReinstall, deniedCommand) => {
+    const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [
+      { version: VERSION, sessionCommandsCeiling },
+    ]);
+    await publishRunner(fixture, managedHost(forceReinstall));
+    const offered = async () => (await fixture.read()).nodes[0]?.forceUpdateSupported;
+    expect(await offered()).toBe(true);
+    fixture.registry.refreshRuntimePolicy({
+      gateway: { nodes: { commands: { deny: [deniedCommand] } } },
+    });
+    expect(await offered()).toBeUndefined();
+    fixture.registry.refreshRuntimePolicy({});
+    expect(await offered()).toBe(true);
   },
 );
 

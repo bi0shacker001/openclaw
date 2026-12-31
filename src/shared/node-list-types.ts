@@ -43,6 +43,8 @@ export type NodeListNode = NodeIdentityMetadata & {
   issues?: readonly RuntimeTargetIssue[];
   /** `node.update` works here and the node is older than the Gateway or must update. */
   updateSupported?: true;
+  /** `node.update` with `force` can reinstall the exact Gateway version this node already runs. */
+  forceUpdateSupported?: true;
   roleConversionSupported?: true;
   roleConversionStatus?: {
     phase: "restarting" | "done" | "failed";

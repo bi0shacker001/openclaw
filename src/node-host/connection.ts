@@ -32,7 +32,10 @@ import { NODE_HOST_STATS_EVENT, NODE_HOST_STATS_INTERVAL_MS } from "../shared/no
 import { resolveRuntimeServiceForkDevSourcePin } from "../version.js";
 import type { NodeHostClient } from "./client.js";
 import { sampleNodeHostStats, sampleNodeHostStatsDetails } from "./host-stats.js";
-import { supportsNodeHostLauncherSourceTransition } from "./launcher-client.js";
+import {
+  supportsNodeHostLauncherForceReinstall,
+  supportsNodeHostLauncherSourceTransition,
+} from "./launcher-client.js";
 import { buildNodeEventParams } from "./node-event-params.js";
 import { readPersonaWorker } from "./persona-worker.js";
 import type { prepareNodeHostRuntime, NodeHostInventory } from "./runtime.js";
@@ -318,6 +321,11 @@ export function startNodeHostConnection({
           ? {
               enabled: true,
               ...(persona ? { persona } : {}),
+              ...(persona?.workerType === "managed" &&
+              supportsNodeHostLauncherForceReinstall() &&
+              gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_FORCE_REINSTALL)
+                ? { forceReinstall: true as const }
+                : {}),
               ...(persona?.workerType === "managed" &&
               usesForkFeed() &&
               gatewayCapabilities.has(GATEWAY_SERVER_CAPS.NODE_WORKER_FORK_DEV_SOURCE)
