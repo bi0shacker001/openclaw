@@ -16,6 +16,7 @@ export type ManagedNodeRole = {
   agentId?: string;
   gatewayProfile?: string;
   sharedRoot?: string;
+  selinux?: { processContext: string; workspaceContext: string };
 };
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/u;
 const REQUEST_ID = /^[a-f0-9-]{36}$/u;
@@ -89,7 +90,7 @@ function inspectRealWorkspace(workspacePath: string) {
 /**
  * The authenticated parent chooses only the mode and agent ID. The local service account
  * and existing workspace are authoritative; paths or usernames are never in the request.
- * A separately configured SELinux persona is not an ordinary node eligible for conversion.
+ * Existing persona isolation is preserved when adopting it as managed.
  */
 export function prepareManagedNodeConversion(
   request: ManagedNodeConversionRequest,
@@ -108,25 +109,43 @@ export function prepareManagedNodeConversion(
   }
   const configured = PERSONA_ENV_KEYS.some((key) => env[key] !== undefined);
   const managed = env.OPENCLAW_PERSONA_WORKER_TYPE === "managed";
-  if (
-    configured &&
-    (!managed ||
-      env.OPENCLAW_PERSONA_ISOLATION !== "account" ||
-      env.OPENCLAW_PERSONA_CONTEXT !== undefined ||
-      env.OPENCLAW_PERSONA_WORKSPACE_CONTEXT !== undefined)
-  ) {
-    throw new Error("A separately configured persona isolation policy cannot be converted");
-  }
   if ((managed ? "managed" : "ordinary") !== request.expectedMode) {
     throw new Error("Node mode changed; re-read the selected device before converting");
   }
-  if (
-    managed &&
-    (env.OPENCLAW_PERSONA_ID !== request.agentId || env.OPENCLAW_PERSONA_USER !== account.username)
-  ) {
-    throw new Error("Conversion requires the exact existing managed persona and service account");
+  let selinux: ManagedNodeRole["selinux"];
+  if (configured) {
+    const workerType = env.OPENCLAW_PERSONA_WORKER_TYPE ?? "persona";
+    const isolation = env.OPENCLAW_PERSONA_ISOLATION ?? "selinux";
+    if (
+      !["persona", "managed"].includes(workerType) ||
+      env.OPENCLAW_PERSONA_ID !== request.agentId ||
+      env.OPENCLAW_PERSONA_USER !== account.username ||
+      (!managed && request.mode !== "managed") ||
+      (isolation !== "selinux" && !(managed && isolation === "account"))
+    ) {
+      throw new Error(
+        managed
+          ? "Conversion requires the exact existing managed persona and service account"
+          : "Conversion requires the exact existing persona and service account",
+      );
+    }
+    if (isolation === "selinux") {
+      const processContext = env.OPENCLAW_PERSONA_CONTEXT;
+      const workspaceContext = env.OPENCLAW_PERSONA_WORKSPACE_CONTEXT;
+      if (!processContext || !workspaceContext) {
+        throw new Error("The existing persona's SELinux contexts must be preserved");
+      }
+      if (request.mode === "managed") {
+        selinux = { processContext, workspaceContext };
+      }
+    } else if (
+      env.OPENCLAW_PERSONA_CONTEXT !== undefined ||
+      env.OPENCLAW_PERSONA_WORKSPACE_CONTEXT !== undefined
+    ) {
+      throw new Error("Account isolation cannot replace configured SELinux contexts");
+    }
   }
-  const workspacePath = managed ? env.OPENCLAW_PERSONA_WORKSPACE : context.localWorkspacePath;
+  const workspacePath = configured ? env.OPENCLAW_PERSONA_WORKSPACE : context.localWorkspacePath;
   if (!workspacePath || workspacePath === "/" || resolve(workspacePath) !== workspacePath) {
     throw new Error("The existing local workspace is not a canonical absolute directory");
   }
@@ -147,6 +166,7 @@ export function prepareManagedNodeConversion(
     user: account.username,
     workspacePath,
     ...(request.mode === "managed" ? { agentId: request.agentId } : {}),
+    ...(selinux ? { selinux } : {}),
     ...(env.OPENCLAW_MANAGED_GATEWAY_PROFILE || context.previousLocalRole?.gatewayProfile
       ? {
           gatewayProfile:

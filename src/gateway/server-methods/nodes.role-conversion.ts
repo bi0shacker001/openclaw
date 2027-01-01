@@ -184,17 +184,25 @@ export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
         nodeId,
       );
       const persona = proof?.workerHost.persona;
+      const legacyPersona = persona?.workerType === "persona" ? persona : undefined;
       const currentMode = persona?.workerType === "managed" ? "managed" : "ordinary";
       if (
-        (persona && persona.workerType !== "managed") ||
         currentMode === mode ||
-        (currentMode === "managed" && persona?.agentId !== agentId)
+        (persona && persona.agentId !== agentId) ||
+        (legacyPersona && mode !== "managed")
       )
         throw new Error("The selected node's current persona or mode does not match.");
       const selection = { nodeId, agentId, profileId, mode } as const;
       const authority = readGatewayRequestMutationAuthority(opts);
       authority.assertCurrent();
       const previousBinding = validateSelection(context.getRuntimeConfig(), selection);
+      if (
+        legacyPersona &&
+        previousBinding?.workspacePath &&
+        previousBinding.workspacePath !== legacyPersona.workspacePath
+      ) {
+        throw new Error("The signed workspace does not match the existing persona binding.");
+      }
       if (
         mode === "ordinary" &&
         previousBinding &&
@@ -211,6 +219,14 @@ export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
         pairingGeneration: session.pairingGeneration,
         previousConnId: session.connId,
         previousBinding,
+        ...(legacyPersona
+          ? {
+              legacyPersona: {
+                agentId: legacyPersona.agentId,
+                workspacePath: legacyPersona.workspacePath,
+              },
+            }
+          : {}),
         expiresAt: Date.now() + 6 * 60_000,
         status: { phase: "restarting", mode },
       };
@@ -263,9 +279,32 @@ export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
             throw new Error(
               "The updated device has not enabled conversion. Check pending device permissions.",
             );
-          const refreshed = await getNodeWorkerSupervisorTransport(registry).getCurrentNode(nodeId);
-          if (refreshed?.workerHost.persona)
+          let refreshed = await getNodeWorkerSupervisorTransport(registry).getCurrentNode(nodeId);
+          if (legacyPersona) {
+            for (
+              let attempt = 0;
+              (!refreshed || refreshed.connId !== ready.connId) && attempt < 30;
+              attempt++
+            ) {
+              await new Promise<void>((resolve) => {
+                setTimeout(resolve, 1000);
+              });
+              check();
+              refreshed = await getNodeWorkerSupervisorTransport(registry).getCurrentNode(nodeId);
+            }
+          }
+          const refreshedPersona = refreshed?.workerHost.persona;
+          if (
+            legacyPersona
+              ? !refreshed ||
+                refreshed.connId !== ready.connId ||
+                refreshedPersona?.workerType !== "persona" ||
+                refreshedPersona.agentId !== legacyPersona.agentId ||
+                refreshedPersona.workspacePath !== legacyPersona.workspacePath
+              : Boolean(refreshedPersona)
+          ) {
             throw new Error("The device persona changed during update.");
+          }
           conversion.updating = false;
           conversion.previousConnId = ready.connId;
           conversion.expiresAt = Date.now() + 6 * 60_000;
@@ -382,7 +421,9 @@ export async function acceptNodeRoleConversionStatus(
         !transport.isCurrent(proof) ||
         persona?.workerType !== "managed" ||
         persona.agentId !== conversion.agentId ||
-        !persona.workspacePath)
+        !persona.workspacePath ||
+        (conversion.legacyPersona &&
+          persona.workspacePath !== conversion.legacyPersona.workspacePath))
     )
       throw new Error(
         "The reconnected device did not provide matching signed managed persona proof.",
