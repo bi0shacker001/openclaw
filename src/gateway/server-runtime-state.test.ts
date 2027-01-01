@@ -99,6 +99,26 @@ describe("createGatewayRuntimeState", () => {
     resetPluginRuntimeStateForTest();
   });
 
+  it("allows the managed Gateway WebSocket upgrade before connect-frame authentication", async () => {
+    vi.stubEnv("OPENCLAW_MANAGED_GATEWAY_CHILD", "1");
+    let client: WebSocket | undefined;
+    let runtime: Awaited<ReturnType<typeof createGatewayRuntimeStateForTest>> | undefined;
+    try {
+      runtime = await createGatewayRuntimeStateForTest();
+      runtime.wss.on("connection", () => {});
+      const address = await listenLoopback(runtime.httpServer, "ws");
+      client = new WebSocket(address + "/", { handshakeTimeout: 2000 });
+      await once(client, "open");
+    } finally {
+      client?.terminate();
+      for (const socket of runtime?.wss.clients ?? []) {
+        socket.terminate();
+      }
+      runtime?.wss.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("yields between buffered WebSocket messages without reordering them", async () => {
     const runtimeState = await createGatewayRuntimeStateForTest();
     const server = runtimeState.httpServers[0]!;

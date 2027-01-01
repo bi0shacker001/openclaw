@@ -131,8 +131,12 @@ parent command. The node supervises the process and reports failure without
 restarting it. Child channel ingress, cron and Gmail watcher are disabled via
 native runtime options. Unconfigured profiles and port collisions fail normally.
 The launch sets the runtime marker `OPENCLAW_MANAGED_GATEWAY_CHILD=1` (never
-inherited from the node environment). It is an execution-only runtime mode, not
-an authentication policy: at startup the child skips restart-marker recovery,
+inherited from the node environment). A fresh parent-issued credential authenticates
+only that child generation; the child rejects its old profile token, device tokens,
+and ingress credentials. The token is not written to configuration or command
+arguments. The service account remains the OS trust boundary. Set
+`gateway.unmanageable: true` in the child's own profile to refuse managed takeover.
+The parent can still stop a child it started. Runtime mode: at startup the child skips restart-marker recovery,
 durable process registration, startup observers (session resume, agent deletion,
 subagent recovery, hooks), pending delivery and upstream monitoring recovery, the
 `gateway:startup` internal hook and the restart-sentinel wake, while database
@@ -140,9 +144,7 @@ preparation, model preparation, health and readiness stay normal. Limitations:
 this does not change plugin loading or command admission, and work queued
 elsewhere in the profile is neither recovered nor discarded until a normal
 Gateway runs that profile.
-This enables parent-commanded process lifecycle only; it does not yet provide
-parent chat routing, remote delegation, resource sharing or a fully stripped
-down Gateway runtime. The existing `node.invoke` command
+The existing `node.invoke` command
 `gateway.sessions.list.v1` accepts the exact bound `{ "agentId": "<agent>" }`
 and returns compact discovery metadata from the currently commanded child
 profile. It uses the child's native local Gateway authentication, does not

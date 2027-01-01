@@ -92,6 +92,7 @@ const GatewayConfigObjectSchema = z
         publicationWriteEnabled: z.boolean().optional(),
       })
       .optional(),
+    unmanageable: z.boolean().optional(),
     port: z.number().int().min(1).max(65_535).optional(),
     mode: z.union([z.literal("local"), z.literal("remote")]).optional(),
     bind: z

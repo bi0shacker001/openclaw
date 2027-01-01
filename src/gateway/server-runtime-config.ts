@@ -7,6 +7,11 @@ import type {
 } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isVitestRuntimeEnv } from "../infra/env.js";
+import {
+  assertManagedGatewayAllowed,
+  getParentManagedGatewayToken,
+  isParentManagedGatewayExecution,
+} from "../infra/managed-gateway-mode.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import {
   formatUnsafeGatewayTailscaleNoAuthMessage,
@@ -75,6 +80,7 @@ export function assertGatewayRuntimeSecurityConfig(
   },
 ): void {
   const { cfg, bindHost, controlUiEnabled, resolvedAuth, tailscaleMode } = params;
+  if (isParentManagedGatewayExecution()) { assertManagedGatewayAllowed(cfg); }
   const authMode = resolvedAuth.mode;
   const hasSharedSecret =
     (authMode === "token" && Boolean(resolvedAuth.token?.trim())) ||
@@ -151,6 +157,12 @@ export async function resolveGatewayRuntimeConfig(params: {
   auth?: GatewayAuthConfig;
   tailscale?: GatewayTailscaleConfig;
 }): Promise<GatewayRuntimeConfig> {
+  if (isParentManagedGatewayExecution()) {
+    assertManagedGatewayAllowed(params.cfg);
+    if (!getParentManagedGatewayToken()) {
+      throw new Error("Managed Gateway requires its parent-issued launch token");
+    }
+  }
   if (!warned && !isVitestRuntimeEnv(process.env)) {
     const prefixCounts = new Map<LegacyEnvPrefix, number>();
     for (const key of Object.keys(process.env)) {
@@ -182,6 +194,9 @@ export async function resolveGatewayRuntimeConfig(params: {
     bindExplicit ?? (tailscaleModeEarly !== "off" ? "loopback" : defaultGatewayBindMode());
   const customBindHost = params.cfg.gateway?.customBindHost;
   const bindHost = params.host ?? (await resolveGatewayBindHost(bindMode, customBindHost));
+  if (isParentManagedGatewayExecution() && !isLoopbackHost(bindHost)) {
+    throw new Error("Managed Gateway must bind to loopback");
+  }
   if (bindMode === "loopback" && !isLoopbackHost(bindHost)) {
     throw new Error(
       `gateway bind=loopback resolved to non-loopback host ${bindHost}; refusing fallback to a network bind`,
@@ -216,16 +231,21 @@ export async function resolveGatewayRuntimeConfig(params: {
   const tailscaleOverrides = params.tailscale ?? {};
   const tailscaleConfig = mergeGatewayTailscaleConfig(tailscaleBase, tailscaleOverrides);
   const tailscaleMode = tailscaleConfig.mode ?? "off";
+  if (isParentManagedGatewayExecution() && tailscaleMode !== "off") {
+    throw new Error("Managed Gateway cannot expose Tailscale ingress");
+  }
   const resolvedAuth = resolveGatewayAuth({
     authConfig: params.cfg.gateway?.auth,
-    authOverride: params.auth,
+    authOverride: isParentManagedGatewayExecution()
+      ? { mode: "token", token: getParentManagedGatewayToken(), allowTailscale: false }
+      : params.auth,
     env: process.env,
     tailscaleMode,
   });
   const authMode: ResolvedGatewayAuth["mode"] = resolvedAuth.mode;
   let hooksConfig: ReturnType<typeof resolveHooksConfig>;
   try {
-    hooksConfig = resolveHooksConfig(params.cfg);
+    hooksConfig = isParentManagedGatewayExecution() ? null : resolveHooksConfig(params.cfg);
   } catch (err) {
     if (!(err instanceof UnresolvedHooksTokenError)) {
       throw err;

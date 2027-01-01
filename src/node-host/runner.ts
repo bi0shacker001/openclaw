@@ -826,8 +826,14 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       }
       const launch = managedGatewayLaunch;
       await responder.json(
-        await managedGateway.query((signal, expectedServingPort) =>
-          listManagedGatewaySessions({ launch, agentId, signal, expectedServingPort }),
+        await managedGateway.query((signal, expectedServingPort, launchToken) =>
+          listManagedGatewaySessions({
+            launch,
+            agentId,
+            signal,
+            expectedServingPort,
+            token: launchToken,
+          }),
         ),
       );
     } catch {
@@ -861,12 +867,13 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
         return;
       }
       const launch = managedGatewayLaunch;
-      const result = await managedGateway.query((signal, expectedServingPort) =>
+      const result = await managedGateway.query((signal, expectedServingPort, launchToken) =>
         runManagedGatewayAdmin(
           body,
           (method, rpcParams) =>
             callManagedGatewayLocalRpc({
               launch,
+              token: launchToken,
               method,
               rpcParams,
               signal,
@@ -983,6 +990,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     let request: ReturnType<typeof parseManagedNodeConversionRequest> | undefined;
     try {
       request = parseManagedNodeConversionRequest(safeParseJsonRecord(frame.paramsJSON ?? ""));
+      if (request.mode === "managed") {
+        const { assertManagedGatewayAllowed } = await import("../infra/managed-gateway-mode.js");
+        assertManagedGatewayAllowed(cfg);
+      }
       const role = prepareManagedNodeConversion(request, {
         env: process.env,
         localWorkspacePath: resolveAgentWorkspaceDir(cfg, resolveDefaultAgentId(cfg)),

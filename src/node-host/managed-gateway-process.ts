@@ -8,9 +8,14 @@ import { resolveStateDir } from "../config/state-dir.js";
 import type { GatewayLockIdentity } from "../infra/gateway-lock.js";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
-import { MANAGED_GATEWAY_CHILD_ENV } from "../infra/managed-gateway-mode.js";
+import {
+  MANAGED_GATEWAY_BOOT_TOKEN_ENV,
+  MANAGED_GATEWAY_CHILD_ENV,
+  MANAGED_GATEWAY_RPC_TOKEN_ENV,
+} from "../infra/managed-gateway-mode.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
+import { generateSecureToken } from "../infra/secure-random.js";
 import {
   shouldDetachChildForProcessTree,
   signalChildProcessTree,
@@ -39,6 +44,8 @@ export const MANAGED_GATEWAY_RUN_ARGS = [
 // Parent identity overrides the subordinate must never inherit. It selects its own profile.
 const CLEARED_ENV_KEYS = [
   MANAGED_GATEWAY_PROFILE_ENV,
+  MANAGED_GATEWAY_BOOT_TOKEN_ENV,
+  MANAGED_GATEWAY_RPC_TOKEN_ENV,
   MANAGED_GATEWAY_SHARED_ROOT_ENV,
   "OPENCLAW_STATE_DIR",
   "OPENCLAW_CONFIG_PATH",
@@ -163,6 +170,7 @@ export type ManagedGatewayProcess = {
 
 export async function startManagedGatewayProcess(params: {
   launch: ManagedGatewayLaunch;
+  token?: string;
   /** Called at most once, only when the child ends without stop() having been requested. */
   onUnexpectedExit: (error: Error) => void;
   env?: NodeJS.ProcessEnv;
@@ -176,6 +184,8 @@ export async function startManagedGatewayProcess(params: {
   const childEnv = {
     ...buildManagedGatewayEnv(params.env ?? process.env, params.launch),
     ...invocation.env,
+    [MANAGED_GATEWAY_BOOT_TOKEN_ENV]:
+      params.token ?? generateSecureToken({ bytes: 32, redact: true }),
   };
   const child = await spawnAndWait({
     argv: [invocation.command, ...invocation.args],

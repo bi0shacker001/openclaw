@@ -11,7 +11,7 @@ import {
 import { MANAGED_GATEWAY_SHARED_ROOT_ENV } from "./managed-gateway-shared-root.js";
 
 export type ManagedGatewaySharedRootConfig = {
-  read(): Promise<{ root?: string; editable: boolean }>;
+  read(): Promise<{ root?: string; editable: boolean; unmanageable?: true }>;
   write(root: string | null, assertCurrent: () => void): Promise<string | undefined>;
 };
 
@@ -65,7 +65,10 @@ export function createManagedGatewaySharedRootConfig(params: {
       const configured = current?.sourceConfig.env?.vars?.[MANAGED_GATEWAY_SHARED_ROOT_ENV];
       return {
         root: configured === "" ? undefined : (configured ?? fallback),
-        editable: !!current,
+        editable: Boolean(current && current.runtimeConfig.gateway?.unmanageable !== true),
+        ...(current?.runtimeConfig.gateway?.unmanageable === true
+          ? { unmanageable: true as const }
+          : {}),
       };
     },
     async write(root, assertCurrent) {
@@ -81,6 +84,9 @@ export function createManagedGatewaySharedRootConfig(params: {
       const current = await snapshot();
       if (!current)
         throw new Error("Existing managed Gateway profile does not match the local persona");
+      if (current.runtimeConfig.gateway?.unmanageable === true) {
+        throw new Error("Gateway refuses managed takeover (gateway.unmanageable is true)");
+      }
       const config = current.sourceConfig;
       const value = normalized ?? "";
       const next = {

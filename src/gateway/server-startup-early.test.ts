@@ -149,6 +149,19 @@ describe("startGatewayEarlyRuntime", () => {
     expect(mocks.startGatewayMaintenanceTimers).not.toHaveBeenCalled();
   });
 
+  it("does not start discovery or independent maintenance for a managed child", async () => {
+    vi.stubEnv("OPENCLAW_MANAGED_GATEWAY_CHILD", "1");
+    try {
+      const runtime = await startRuntime({ minimalTestGateway: false });
+      expect(mocks.startGatewayDiscovery).not.toHaveBeenCalled();
+      expect(mocks.startCronMaintenance).not.toHaveBeenCalled();
+      expect(mocks.registerSkillsChangeListener).not.toHaveBeenCalled();
+      expect(await runtime.startMaintenance({})).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it.each([false, true])(
     "starts maintenance only while its Gateway is open (closesDuringImport=%s)",
     async (closesDuringImport) => {

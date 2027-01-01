@@ -97,6 +97,9 @@ export async function startGatewaySidecars(params: {
     params.internalHookSelection ?? (await resolveInternalHookSelection(params.cfg));
   const internalHooksConfigured = internalHookSelection.configured;
   const internalHooks = measureStartup(params.startupTrace, "sidecars.internal-hooks", async () => {
+    if (isParentManagedGatewayExecution()) {
+      return;
+    }
     try {
       const { prepareInternalHooks } = await import("../hooks/loader.js");
       const prepared = await prepareInternalHooks(params.cfg, params.defaultWorkspaceDir, {
@@ -332,7 +335,7 @@ export async function startGatewaySidecars(params: {
     },
   });
 
-  if (params.cfg.hooks?.enabled && params.cfg.hooks.gmail?.account) {
+  if (!parentManaged && params.cfg.hooks?.enabled && params.cfg.hooks.gmail?.account) {
     scheduleSidecar({
       name: "sidecars.gmail-watch",
       run: async (isStopped, signal) => {

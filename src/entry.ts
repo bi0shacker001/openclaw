@@ -42,7 +42,10 @@ import { installDatabaseProcessRole } from "./infra/database-engine/admission-sc
 import { normalizeEnv } from "./infra/env.js";
 import { fsSafeEnvInput } from "./infra/fs-safe-env.js";
 import { isMainModule } from "./infra/is-main.js";
-import { captureParentManagedGatewayExecutionMode } from "./infra/managed-gateway-mode.js";
+import {
+  captureParentManagedGatewayExecutionMode,
+  MANAGED_GATEWAY_BOOT_TOKEN_ENV,
+} from "./infra/managed-gateway-mode.js";
 import { ensureOpenClawExecMarkerOnProcess } from "./infra/openclaw-exec-env.js";
 import "./shared/detached-async-context.js";
 import { installProcessWarningFilter } from "./infra/warning-filter.js";
@@ -60,6 +63,7 @@ captureParentManagedGatewayExecutionMode(
   isGatewayRunInvocationArgv(process.argv) &&
     !resolveCliArgvInvocation(process.argv).hasHelpOrVersion,
 );
+delete process.env[MANAGED_GATEWAY_BOOT_TOKEN_ENV];
 
 const ENTRY_WRAPPER_PAIRS = [
   { wrapperBasename: "openclaw.mjs", entryBasename: "entry.js" },

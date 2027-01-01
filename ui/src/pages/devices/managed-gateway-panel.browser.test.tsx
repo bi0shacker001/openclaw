@@ -235,3 +235,66 @@ it("reviews exact widened native capabilities before updating the selected child
     mounted.unmount();
   }
 });
+
+it("shows owner refusal and never starts an unmanageable Gateway", async () => {
+  await i18n.setLocale("en");
+  const invoke = vi.fn(async () => ({ state: "failed", unmanageable: true }));
+  const mounted = mountSolid(() => (
+    <ManagedGatewayPanel nodeId="fixture" agentId="dev" lifecycle admin invoke={invoke} />
+  ));
+  try {
+    await userEvent.click(page.getByRole("button", { name: "Check status" }));
+    await expect.element(page.getByText(/refuses managed takeover/)).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Start" })).toBeDisabled();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it("saves settings with the revision from the selected child", async () => {
+  await i18n.setLocale("en");
+  const invoke = vi.fn(async (request: ManagedGatewayInvokeRequest) => {
+    if (request.command === "gateway.lifecycle.v1") {
+      return { state: "started" };
+    }
+    switch (request.params.operation) {
+      case "plugins.list":
+        return { mutationAllowed: true, plugins: [] };
+      case "secrets.store.list":
+        return { entries: [] };
+      case "agent.settings.get":
+        return { agentId: "dev", revision: "r1", settings: { model: "p/old" } };
+      case "agent.settings.update":
+        return { ok: true, agentId: "dev", revision: "r2", settings: { model: "p/new" } };
+      default:
+        return undefined;
+    }
+  });
+  const mounted = mountSolid(() => (
+    <ManagedGatewayPanel nodeId="fixture" agentId="dev" lifecycle admin invoke={invoke} />
+  ));
+  try {
+    await userEvent.click(page.getByRole("button", { name: "Check status" }));
+    await userEvent.click(page.getByRole("button", { name: "Load / refresh details" }));
+    await userEvent.click(page.getByText("Managed agent settings"));
+    await userEvent.fill(
+      page.getByRole("textbox", { name: "Managed agent settings" }),
+      '{"model":"p/new"}',
+    );
+    await userEvent.click(page.getByRole("button", { name: "Save" }));
+    await expect.element(page.getByText(/Done. Refresh/)).toBeVisible();
+    expect(invoke).toHaveBeenCalledWith({
+      nodeId: "fixture",
+      agentId: "dev",
+      command: "gateway.admin.v1",
+      params: {
+        agentId: "dev",
+        operation: "agent.settings.update",
+        params: { revision: "r1", settings: { model: "p/new" } },
+      },
+    });
+  } finally {
+    mounted.unmount();
+  }
+});

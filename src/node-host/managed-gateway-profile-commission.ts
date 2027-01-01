@@ -7,6 +7,7 @@ import { resolveProfileGatewayPort, resolveProfileStateDir } from "../cli/profil
 import { createConfigIO } from "../config/io.js";
 import { normalizePathForComparison, resolveConfigPath } from "../config/paths.js";
 import { resolveStateDir } from "../config/state-dir.js";
+import { assertManagedGatewayAllowed } from "../infra/managed-gateway-mode.js";
 import { generateSecureToken } from "../infra/secure-random.js";
 import { buildManagedGatewayEnv } from "./managed-gateway-process.js";
 
@@ -86,6 +87,7 @@ export async function commissionManagedGatewayProfile(params: {
   const snapshot = await io.readConfigFileSnapshot();
   if (snapshot.exists) {
     const config = snapshot.runtimeConfig;
+    assertManagedGatewayAllowed(config);
     if (
       !snapshot.valid ||
       config.gateway?.mode !== "local" ||

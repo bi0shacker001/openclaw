@@ -1,6 +1,7 @@
 export const GATEWAY_FIELD_LABELS: Record<string, string> = {
   "gateway.repositoryIntegration": "Repository Integration",
   gateway: "Gateway",
+  "gateway.unmanageable": "Refuse Managed Gateway Takeover",
   "gateway.port": "Gateway Port",
   "gateway.mode": "Gateway Mode",
   "gateway.bind": "Gateway Bind Mode",

@@ -11,6 +11,7 @@ import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
 import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
+import { isParentManagedGatewayExecution } from "../infra/managed-gateway-mode.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
@@ -198,13 +199,13 @@ export async function finishGatewayStartup(params: {
   );
   await startupTrace.measure("http.listen", () => runtime.startListening());
   startupTrace.mark("http.bound");
-  if (!opts.updateCanary) {
+  if (!opts.updateCanary && !isParentManagedGatewayExecution()) {
     runtime.startPermanentPortals(() =>
       broadcastPortalChange({ broadcast }, runtime.portalService),
     );
   }
   const worktreeMaintenanceReady =
-    minimalTestGateway || opts.updateCanary
+    minimalTestGateway || opts.updateCanary || isParentManagedGatewayExecution()
       ? undefined
       : startupTrace.measure("runtime.worktree-maintenance", async () => {
           const { prepareGatewayWorktreeMaintenance } =
@@ -480,9 +481,11 @@ export async function finishGatewayStartup(params: {
       describeActivity: createOpenClawIdMemberActivity({ clients: () => clients }).describe,
     };
   });
-  void runtime.openclawIdService
-    .reconcileRuntimePolicy()
-    .catch((error: unknown) => log.warn(`openclaw-id: start failed: ${String(error)}`));
+  if (!isParentManagedGatewayExecution()) {
+    void runtime.openclawIdService
+      .reconcileRuntimePolicy()
+      .catch((error: unknown) => log.warn(`openclaw-id: start failed: ${String(error)}`));
+  }
 
   const { startManagedGatewayConfigReloader } = await import("./server-reload-managed.js");
   const assertRuntimeSecurityConfig = (cfg: OpenClawConfig, env?: NodeJS.ProcessEnv) => {
@@ -644,9 +647,11 @@ export async function finishGatewayStartup(params: {
       for (const nodeSession of runtime.nodeRegistry.refreshRuntimePolicy(nextConfig)) {
         refreshConnectedNodeSurfaceCaches({ context: gatewayRequestContext, nodeSession });
       }
-      void runtime.openclawIdService.reconcileRuntimePolicy().catch((error: unknown) => {
-        logReload.warn(`OpenClaw ID policy reconciliation failed: ${String(error)}`);
-      });
+      if (!isParentManagedGatewayExecution()) {
+        void runtime.openclawIdService.reconcileRuntimePolicy().catch((error: unknown) => {
+          logReload.warn(`OpenClaw ID policy reconciliation failed: ${String(error)}`);
+        });
+      }
       const reconciled = await Promise.allSettled([
         runtime.hostDesktopService.reconcileRuntimePolicy(),
         runtime.gatewayComputerService.reconcileRuntimePolicy(),

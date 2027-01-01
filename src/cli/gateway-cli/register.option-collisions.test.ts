@@ -119,6 +119,21 @@ describe("gateway register option collisions", () => {
     expect(defaultRuntime.error).not.toHaveBeenCalled();
   });
 
+  it("reads a Gateway token from the named environment", async () => {
+    vi.stubEnv("SYNTHETIC_GATEWAY_TOKEN", "synthetic-secret");
+    try {
+      await parse("call", "health", "--json", "--token-env", "SYNTHETIC_GATEWAY_TOKEN");
+      expect(callGatewayCli).toHaveBeenCalledWith(
+        "health",
+        expect.objectContaining({ token: "synthetic-secret" }),
+        expect.anything(),
+        expect.anything(),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("does not print a gateway call reply that lands after Ctrl+C aborts the read", async () => {
     const work = new AsyncWorkScope();
     mocks.callGatewayCli.mockImplementationOnce(async () => {

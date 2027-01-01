@@ -13,6 +13,7 @@ import {
   normalizeDevicePublicKeyBase64Url,
 } from "../../../infra/device-identity.js";
 import { loadPairedDevicePairingStoreRecordReadOnly } from "../../../infra/device-pairing-store-readonly.js";
+import { isParentManagedGatewayExecution } from "../../../infra/managed-gateway-mode.js";
 import {
   CLOUD_WORKER_PAIRING_SETUP_BOOTSTRAP_PROFILE,
   deviceBootstrapProfilesEqual,
@@ -501,6 +502,13 @@ async function authenticateGatewayConnectCore(
     (admission.isBrowserOperatorUi || admission.isWebchat)
   ) {
     authMethod = "tailscale";
+    deviceTokenSharedGatewaySessionGeneration = undefined;
+  }
+  // Device and ingress credentials cannot substitute for the parent's launch token.
+  if (isParentManagedGatewayExecution() && authMethod !== "token") {
+    authOk = false;
+    authMethod = undefined;
+    authResult = { ok: false, reason: "token_mismatch" };
     deviceTokenSharedGatewaySessionGeneration = undefined;
   }
   ({ pairingLocality, skipLocalBackendSelfPairing } = resolvePairingContext());

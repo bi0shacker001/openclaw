@@ -119,6 +119,10 @@ If a command reports `Node disconnect cleanup failed`, reconnect the node before
 
 On Unix, `--session-host` requires the state directory (`OPENCLAW_STATE_DIR`, or `~/.openclaw`) and its ancestors not to be group- or world-writable, unless sticky. Otherwise the node stays connected, but `environments.list` reports `sessionHost: false` and names the directory. Run `chmod go-w '<reported-path>'` on the node and restart the node host, or move node state under a private directory. For dedicated storage, see [Writable volume ancestors](/nodes/session-hosting#writable-volume-ancestors).
 
+### Refusing managed Gateway takeover
+
+Set `gateway.unmanageable: true` in a Gateway's own configuration to refuse adoption or control as a managed child. The default is `false`. Standalone operation and managing other nodes are unaffected. Stop an existing managed child before changing the setting and restart independently if desired. The parent may still stop a process it started.
+
 ### Automatic node updates
 
 Packaged headless nodes check for updates hourly and on every reconnect. They wait until the node is idle, then restart with the same identity, pairing, and launch options, at most once every 12 hours. This does not update the global CLI package or a Gateway on the same machine.

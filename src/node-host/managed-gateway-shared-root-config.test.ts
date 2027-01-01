@@ -128,3 +128,16 @@ it("refuses private or missing directories, preserves previous native config, an
   ).rejects.toThrow("revoked");
   expect(await p.config()).toEqual(before);
 });
+
+it("reports owner refusal without allowing shared-root mutation", async () => {
+  const root = await fs.realpath(tempDirs.make("unmanageable-profile-"));
+  const f = await profileFixture(root, "refused");
+  const configPath = path.join(f.home, ".openclaw-" + f.launch.profile, "openclaw.json");
+  const config = await f.config();
+  config.gateway.unmanageable = true;
+  await fs.writeFile(configPath, JSON.stringify(config));
+  const store = f.store();
+  expect(await store.read()).toMatchObject({ editable: false, unmanageable: true });
+  await expect(store.write(null, () => {})).rejects.toThrow("refuses managed takeover");
+  expect((await f.config()).gateway.unmanageable).toBe(true);
+});
