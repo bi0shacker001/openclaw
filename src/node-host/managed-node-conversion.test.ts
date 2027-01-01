@@ -65,7 +65,7 @@ test("wrong previous mode, role or user is refused", () => {
         ...base,
         env: { OPENCLAW_PERSONA_ID: "fixture", OPENCLAW_PERSONA_WORKER_TYPE: "persona" },
       }),
-    /separately configured/,
+    /exact existing persona/,
   );
 });
 test("wrong workspace ownership, symlink, or mode fails", () => {
@@ -94,4 +94,34 @@ test("downgrade must name actual bound persona", () => {
       ),
     /exact existing managed persona/,
   );
+});
+
+test("adopts the exact legacy persona without weakening its SELinux isolation", () => {
+  const env = {
+    ...base.env,
+    OPENCLAW_PERSONA_ID: "fixture",
+    OPENCLAW_PERSONA_USER: "fixture",
+    OPENCLAW_PERSONA_WORKSPACE: workspace,
+    OPENCLAW_PERSONA_WORKER_TYPE: "persona",
+    OPENCLAW_PERSONA_CONTEXT: "system_u:system_r:openclaw_t:s0",
+    OPENCLAW_PERSONA_WORKSPACE_CONTEXT: "system_u:object_r:openclaw_workspace_t:s0",
+  };
+  const role = prepareManagedNodeConversion(manage, { ...base, env });
+  const next = applyManagedNodeRole(env, role);
+  assert.equal(next.OPENCLAW_PERSONA_WORKER_TYPE, "managed");
+  assert.equal(next.OPENCLAW_PERSONA_ISOLATION, "selinux");
+  assert.equal(next.OPENCLAW_PERSONA_CONTEXT, env.OPENCLAW_PERSONA_CONTEXT);
+  assert.equal(next.OPENCLAW_PERSONA_WORKSPACE_CONTEXT, env.OPENCLAW_PERSONA_WORKSPACE_CONTEXT);
+  assert.equal(next.OPENCLAW_PERSONA_WORKSPACE, workspace);
+  assert.equal(next.OPENCLAW_GATEWAY_TOKEN, "synthetic-token");
+  for (const change of [
+    { OPENCLAW_PERSONA_ID: "other" },
+    { OPENCLAW_PERSONA_USER: "other" },
+    { OPENCLAW_PERSONA_CONTEXT: undefined },
+    { OPENCLAW_PERSONA_ISOLATION: "account" },
+  ]) {
+    assert.throws(() =>
+      prepareManagedNodeConversion(manage, { ...base, env: { ...env, ...change } }),
+    );
+  }
 });

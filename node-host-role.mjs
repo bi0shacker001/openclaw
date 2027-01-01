@@ -44,7 +44,13 @@ export function applyManagedNodeRole(env, role) {
       OPENCLAW_PERSONA_USER: role.user,
       OPENCLAW_PERSONA_WORKSPACE: role.workspacePath,
       OPENCLAW_PERSONA_WORKER_TYPE: "managed",
-      OPENCLAW_PERSONA_ISOLATION: "account",
+      OPENCLAW_PERSONA_ISOLATION: role.selinux ? "selinux" : "account",
+      ...(role.selinux
+        ? {
+            OPENCLAW_PERSONA_CONTEXT: role.selinux.processContext,
+            OPENCLAW_PERSONA_WORKSPACE_CONTEXT: role.selinux.workspaceContext,
+          }
+        : {}),
       ...(role.gatewayProfile ? { OPENCLAW_MANAGED_GATEWAY_PROFILE: role.gatewayProfile } : {}),
       ...(role.sharedRoot ? { OPENCLAW_MANAGED_GATEWAY_SHARED_ROOT: role.sharedRoot } : {}),
     });
@@ -65,7 +71,15 @@ export function assertLocalNodeRole(role) {
     Array.isArray(role) ||
     Object.keys(role).some(
       (key) =>
-        !["mode", "user", "workspacePath", "agentId", "gatewayProfile", "sharedRoot"].includes(key),
+        ![
+          "mode",
+          "user",
+          "workspacePath",
+          "agentId",
+          "gatewayProfile",
+          "sharedRoot",
+          "selinux",
+        ].includes(key),
     ) ||
     !["ordinary", "managed"].includes(role.mode) ||
     role.user !== user.username ||
@@ -78,6 +92,18 @@ export function assertLocalNodeRole(role) {
         !/^[a-z0-9][a-z0-9_-]{0,63}$/u.test(role.gatewayProfile))) ||
     (role.sharedRoot !== undefined &&
       (typeof role.sharedRoot !== "string" || !isAbsolute(role.sharedRoot))) ||
+    (role.selinux !== undefined &&
+      (role.mode !== "managed" ||
+        !role.selinux ||
+        typeof role.selinux !== "object" ||
+        Array.isArray(role.selinux) ||
+        Object.keys(role.selinux).some(
+          (key) => !["processContext", "workspaceContext"].includes(key),
+        ) ||
+        [role.selinux.processContext, role.selinux.workspaceContext].some(
+          (value) =>
+            typeof value !== "string" || value.length > 1024 || !/^[^\0\r\n]+$/u.test(value),
+        ))) ||
     (role.mode === "managed"
       ? typeof role.agentId !== "string" || !ID.test(role.agentId)
       : role.agentId !== undefined)

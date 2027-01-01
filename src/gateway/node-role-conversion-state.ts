@@ -22,6 +22,7 @@ export type PendingNodeRoleConversion = {
   pairingGeneration: string;
   previousConnId: string;
   previousBinding: Binding | undefined;
+  legacyPersona?: { agentId: string; workspacePath: string };
   expiresAt: number;
   status: NodeRoleConversionStatus;
   finishing?: boolean;

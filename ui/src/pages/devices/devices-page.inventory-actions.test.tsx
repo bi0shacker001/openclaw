@@ -88,78 +88,97 @@ describe("Devices inventory actions", () => {
     expect(request.mock.calls.some(([method]) => method === "node.update")).toBe(false);
   });
 
-  it("converts the selected ordinary device and back through native Devices using the current persona roster", async () => {
-    const nodeId = "a".repeat(64);
-    const ordinary = {
-      nodeId,
-      displayName: "Fixture node",
-      connected: true,
-      paired: true,
-      roleConversionSupported: true,
-    };
-    let nodes: Array<Record<string, unknown>> = [ordinary];
-    const request = vi.fn(async (method: string, params?: unknown) => {
-      if (method === "node.list") return { nodes };
-      if (method === "node.role.convert") {
-        const mode = (params as { mode: string }).mode;
-        nodes =
-          mode === "managed"
-            ? [
-                {
-                  ...ordinary,
-                  workerHost: { managedAgentId: "fixture" },
-                  roleConversionStatus: { phase: "done", mode },
+  it.each(["ordinary", "legacy persona"] as const)(
+    "converts the selected %s device and back through native Devices",
+    async (kind) => {
+      const nodeId = "a".repeat(64);
+      const ordinary = {
+        nodeId,
+        displayName: "Fixture node",
+        connected: true,
+        paired: true,
+        roleConversionSupported: true,
+      };
+      let nodes: Array<Record<string, unknown>> = [ordinary];
+      const request = vi.fn(async (method: string, params?: unknown) => {
+        if (method === "node.list") return { nodes };
+        if (method === "node.role.convert") {
+          const mode = (params as { mode: string }).mode;
+          nodes =
+            mode === "managed"
+              ? [
+                  {
+                    ...ordinary,
+                    workerHost: { managedAgentId: "fixture" },
+                    roleConversionStatus: { phase: "done", mode },
+                  },
+                ]
+              : [{ ...ordinary, roleConversionStatus: { phase: "done", mode } }];
+          return { requestId: "synthetic-role", phase: "restarting" };
+        }
+        return responseFor(method);
+      });
+      const client = {
+        request,
+        addEventListener: () => () => undefined,
+      } as unknown as GatewayBrowserClient;
+      const fixture = gatewayFixture(
+        gatewaySnapshot(
+          client,
+          true,
+          ["node.role.convert"],
+          ["operator.admin", "operator.read", "operator.pairing"],
+        ),
+      );
+      const page = mountPage(fixture, { nodes });
+      page.config.configSnapshot = {
+        valid: true,
+        config:
+          kind === "legacy persona"
+            ? {
+                agents: { entries: { fixture: {}, other: {} } },
+                cloudWorkers: {
+                  profiles: {
+                    selected: {
+                      provider: "device",
+                      settings: { device: nodeId, inference: "gateway" },
+                    },
+                  },
+                  requiredAgentDevices: {
+                    fixture: {
+                      workerType: "persona",
+                      profileId: "selected",
+                      deviceId: nodeId,
+                      workspacePath: "/home/fixture/workspace",
+                    },
+                  },
                 },
-              ]
-            : [{ ...ordinary, roleConversionStatus: { phase: "done", mode } }];
-        return { requestId: "synthetic-role", phase: "restarting" };
-      }
-      return responseFor(method);
-    });
-    const client = {
-      request,
-      addEventListener: () => () => undefined,
-    } as unknown as GatewayBrowserClient;
-    const fixture = gatewayFixture(
-      gatewaySnapshot(
-        client,
-        true,
-        ["node.role.convert"],
-        ["operator.admin", "operator.read", "operator.pairing"],
-      ),
-    );
-    const page = mountPage(fixture, { nodes });
-    page.config.configSnapshot = { valid: true, config: { agents: { entries: { fixture: {} } } } };
-    page.publishConfig();
-    await waitForSolid(() => expect(page.container.textContent).toContain("Fixture node"));
-    openDeviceDisclosures(page.container);
-    const managedLabel = t("devices.inventory.makeManaged");
-    await waitForSolid(() => expect(page.container.textContent).toContain(managedLabel));
-    button(page.container, managedLabel).click();
-    await waitForSolid(() =>
-      expect(request.mock.calls.filter(([method]) => method === "node.role.convert")).toEqual([
-        [
-          "node.role.convert",
-          { nodeId, agentId: "fixture", profileId: "managed-fixture", mode: "managed" },
-        ],
-      ]),
-    );
-    const ordinaryLabel = t("devices.inventory.makeOrdinary");
-    await waitForSolid(() => expect(page.container.textContent).toContain(ordinaryLabel));
-    button(page.container, ordinaryLabel).click();
-    await waitForSolid(() =>
-      expect(request.mock.calls.filter(([method]) => method === "node.role.convert")).toEqual([
-        [
-          "node.role.convert",
-          { nodeId, agentId: "fixture", profileId: "managed-fixture", mode: "managed" },
-        ],
-        [
-          "node.role.convert",
-          { nodeId, agentId: "fixture", profileId: "managed-fixture", mode: "ordinary" },
-        ],
-      ]),
-    );
-  });
+              }
+            : { agents: { entries: { fixture: {} } } },
+      };
+      const profileId = kind === "legacy persona" ? "selected" : "managed-fixture";
+      page.publishConfig();
+      await waitForSolid(() => expect(page.container.textContent).toContain("Fixture node"));
+      openDeviceDisclosures(page.container);
+      const managedLabel = t("devices.inventory.makeManaged");
+      await waitForSolid(() => expect(page.container.textContent).toContain(managedLabel));
+      button(page.container, managedLabel).click();
+      await waitForSolid(() =>
+        expect(request.mock.calls.filter(([method]) => method === "node.role.convert")).toEqual([
+          ["node.role.convert", { nodeId, agentId: "fixture", profileId, mode: "managed" }],
+        ]),
+      );
+      const ordinaryLabel = t("devices.inventory.makeOrdinary");
+      await waitForSolid(() => expect(page.container.textContent).toContain(ordinaryLabel));
+      button(page.container, ordinaryLabel).click();
+      await waitForSolid(() =>
+        expect(request.mock.calls.filter(([method]) => method === "node.role.convert")).toEqual([
+          ["node.role.convert", { nodeId, agentId: "fixture", profileId, mode: "managed" }],
+          ["node.role.convert", { nodeId, agentId: "fixture", profileId, mode: "ordinary" }],
+        ]),
+      );
+    },
+  );
 
   it.each([true, false])(
     "reports managed identity and permits updates only to admins (%s)",
