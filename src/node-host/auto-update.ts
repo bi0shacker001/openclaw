@@ -209,7 +209,10 @@ export function startNodeHostAutoUpdate(params: {
     reportRequest("failed", { reason });
   };
 
-  const readPolicy = async () => {
+  const isExplicitManagedReinstall = () =>
+    params.managed === true && forced && requested?.targetVersion === VERSION;
+
+  const readPolicy = async (explicitManagedReinstall = false) => {
     const snapshot = await configIO.readConfigFileSnapshot();
     signal.throwIfAborted();
     if (!snapshot.valid) {
@@ -220,18 +223,24 @@ export function startNodeHostAutoUpdate(params: {
       currentVersion: VERSION,
       installKind: "package",
     }).channel;
-    const disabledBy =
-      snapshot.config.nodeHost?.autoUpdate?.enabled === false
-        ? "nodeHost.autoUpdate.enabled is false"
-        : snapshot.config.update?.checkOnStart === false
-          ? "update.checkOnStart is false"
-          : [env.OPENCLAW_NO_AUTO_UPDATE, env.OPENCLAW_NO_RESPAWN].some(isTruthyEnvValue)
-            ? "OPENCLAW_NO_AUTO_UPDATE or OPENCLAW_NO_RESPAWN is set"
-            : channel !== "stable" &&
-                channel !== "beta" &&
-                !(params.managed && usesForkFeed() && channel === "dev")
-              ? `the ${channel} update channel is not supported`
-              : undefined;
+    let disabledBy: string | undefined;
+    if (isTruthyEnvValue(env.OPENCLAW_NO_RESPAWN)) {
+      disabledBy = "OPENCLAW_NO_RESPAWN is set";
+    } else if (!explicitManagedReinstall) {
+      if (snapshot.config.nodeHost?.autoUpdate?.enabled === false) {
+        disabledBy = "nodeHost.autoUpdate.enabled is false";
+      } else if (snapshot.config.update?.checkOnStart === false) {
+        disabledBy = "update.checkOnStart is false";
+      } else if (isTruthyEnvValue(env.OPENCLAW_NO_AUTO_UPDATE)) {
+        disabledBy = "OPENCLAW_NO_AUTO_UPDATE is set";
+      } else if (
+        channel !== "stable" &&
+        channel !== "beta" &&
+        !(params.managed && usesForkFeed() && channel === "dev")
+      ) {
+        disabledBy = `the ${channel} update channel is not supported`;
+      }
+    }
     return { disabledBy, channel };
   };
 
@@ -266,12 +275,14 @@ export function startNodeHostAutoUpdate(params: {
         if (
           devSource === undefined ||
           isDeepStrictEqual(resolveRuntimeServiceForkDevSourcePin(), devSource)
-        )
+        ) {
           return force ? preferred : undefined;
-        if (!supportsNodeHostLauncherSourceTransition())
+        }
+        if (!supportsNodeHostLauncherSourceTransition()) {
           throw new Error(
             "Refresh the native node launcher before changing the qualified build source at the same version.",
           );
+        }
         return preferred;
       }
       if (!preferred || !isNewer(preferred)) {
@@ -295,7 +306,9 @@ export function startNodeHostAutoUpdate(params: {
     }
     if (force && preferred === VERSION) {
       if (usesForkFeed()) {
-        if (isForkVersion(preferred)) return preferred;
+        if (isForkVersion(preferred)) {
+          return preferred;
+        }
       } else if (
         (isStableTag(preferred) || (channel === "beta" && isBetaTag(preferred))) &&
         (await fetchNpmTagVersion({ ...lookup, tag: preferred })).version === preferred
@@ -359,7 +372,7 @@ export function startNodeHostAutoUpdate(params: {
         agentSessionConfig: params.runtime.localAgentSessionConfig(),
       });
       const intervalAllowed = requested !== undefined || (await activationAllowed());
-      const policy = await readPolicy();
+      const policy = await readPolicy(isExplicitManagedReinstall());
       signal.throwIfAborted();
       if (policy.disabledBy || policy.channel !== candidate.channel || !intervalAllowed) {
         pending = undefined;
@@ -392,7 +405,7 @@ export function startNodeHostAutoUpdate(params: {
     if (params.managed && !request) {
       return CHECK_INTERVAL_MS;
     }
-    const policy = await readPolicy();
+    const policy = await readPolicy(isExplicitManagedReinstall());
     if (policy.disabledBy) {
       pending = undefined;
       reportRequest("failed", {
