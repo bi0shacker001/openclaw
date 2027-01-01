@@ -125,6 +125,12 @@ Packaged headless nodes check for updates hourly and on every reconnect. They wa
 
 When a connected device is older than the Gateway or needs an update, select **Update** in its New Session tooltip to start one now. The tooltip shows progress and then the result, including the reason if the update fails. See [Update a node now](/install/updating/automatic-updates#update-a-node-now).
 
+An administrator can use **Settings → Devices → Force update** to reinstall the exact
+version already running on a managed node, even when automatic node updates or startup
+checks are off. This does not enable automatic updates or bypass the no-respawn guard,
+idle handoff, package integrity, or database compatibility checks. For a different
+version, use **Update** when the Gateway is newer; forced downgrades are not supported.
+
 For an enrolled managed persona, the parent Gateway requests its exact version when it attempts to use the persona. Active work finishes before the node restarts; an idle managed node does not discover updates itself. A parent on qualified OMW Dev can request the same exact source revision, which the node packages locally using the native build tools. Older managed nodes take the legacy compatibility bridge first, then the exact requested version.
 
 To opt out, set `nodeHost.autoUpdate.enabled: false` on the node; `update.checkOnStart: false` and `OPENCLAW_NO_AUTO_UPDATE=1` also apply. Source checkouts, native app nodes, private workers, `dev`, and `extended-stable` installs do not update themselves, and releases that migrate the shared state database wait for a normal update. Agent databases on the machine do not hold back a node update, unless the node shares sessions from them and the new release cannot read them yet. See [Headless node updates](/install/updating/automatic-updates#headless-node-updates).

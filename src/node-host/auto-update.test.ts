@@ -646,6 +646,87 @@ describe("forced managed reinstall", () => {
     );
   });
 
+  it.each([
+    {
+      name: "node automatic updates disabled",
+      config: { nodeHost: { autoUpdate: { enabled: false } } },
+    },
+    { name: "startup checks disabled", config: { update: { checkOnStart: false } } },
+    { name: "automatic updates disabled by environment", noAuto: true },
+    {
+      name: "an unsupported automatic channel",
+      config: { update: { channel: "extended-stable" } },
+    },
+  ] satisfies Array<{ name: string; config?: OpenClawConfig; noAuto?: boolean }>)(
+    "allows an explicit managed reinstall with $name",
+    async (policy) => {
+      if ("config" in policy && policy.config) {
+        mocks.config = policy.config;
+      }
+      if ("noAuto" in policy && policy.noAuto) {
+        vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", "1");
+      }
+      mocks.prepare.mockResolvedValue({ ...candidate, version: mocks.version });
+      const host = start(false, true);
+      await host.advance(0, { discover: 0, prepare: 0, restart: 0 });
+      const id = host.controller.request(mocks.version, undefined, true);
+      expect(id).toBeTypeOf("string");
+      await host.advance(0, { discover: 0, prepare: 1, restart: 1, accepted: 1 });
+      expect(mocks.prepare).toHaveBeenCalledWith(
+        expect.objectContaining({ targetVersion: mocks.version, reinstall: true }),
+      );
+      expect(mocks.restart).toHaveBeenCalledWith(
+        expect.objectContaining({ version: mocks.version, requestId: id, force: true }),
+      );
+    },
+  );
+
+  it("rechecks the managed force request at activation without turning automatic updates on", async () => {
+    mocks.prepare.mockResolvedValue({ ...candidate, version: mocks.version });
+    mocks.compatible.mockImplementationOnce(async () => {
+      mocks.config = { nodeHost: { autoUpdate: { enabled: false } } };
+    });
+    const host = start(false, true);
+    expect(host.controller.request(mocks.version, undefined, true)).toBeTypeOf("string");
+    await host.advance(0, { discover: 0, prepare: 1, compatible: 1, restart: 1 });
+  });
+
+  it("never overrides the no-respawn guard for a managed reinstall", async () => {
+    vi.stubEnv("OPENCLAW_NO_RESPAWN", "1");
+    const host = start(false, true);
+    const id = host.controller.request(mocks.version, undefined, true);
+    await host.advance(0, { discover: 0, prepare: 0, restart: 0 });
+    expect(host.statuses().at(-1)).toMatchObject({
+      requestId: id,
+      phase: "failed",
+      reason: expect.stringContaining("OPENCLAW_NO_RESPAWN"),
+    });
+  });
+
+  it("does not bypass automatic-update opt-outs for ordinary requests", async () => {
+    mocks.config = { nodeHost: { autoUpdate: { enabled: false } } };
+    const host = start(false, true);
+    const id = host.controller.request(mocks.version);
+    await host.advance(0, { discover: 0, prepare: 0, restart: 0 });
+    expect(host.statuses().at(-1)).toMatchObject({
+      requestId: id,
+      phase: "failed",
+      reason: expect.stringContaining("nodeHost.autoUpdate.enabled"),
+    });
+  });
+
+  it("does not grant the managed override to an unmanaged node", async () => {
+    mocks.config = { nodeHost: { autoUpdate: { enabled: false } } };
+    const host = start(false, false);
+    const id = host.controller.request(mocks.version, undefined, true);
+    await host.advance(0, { prepare: 0, restart: 0 });
+    expect(host.statuses().at(-1)).toMatchObject({
+      requestId: id,
+      phase: "failed",
+      reason: expect.stringContaining("nodeHost.autoUpdate.enabled"),
+    });
+  });
+
   it("leaves an ordinary same-version request as already current", async () => {
     const host = start(false, true);
     expect(host.controller.request(mocks.version)).toBeTypeOf("string");
