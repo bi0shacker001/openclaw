@@ -141,6 +141,7 @@ describe("managed Gateway session discovery", () => {
     }
     const base = {
       launch,
+      token: "synthetic-launch-token",
       agentId: "synthetic",
       resolveExpectedUrl: async () => "ws://127.0.0.1:19123",
       resolveInvocation: (args: readonly string[]) => ({
@@ -170,12 +171,17 @@ describe("managed Gateway session discovery", () => {
         buildManagedGatewaySessionsParams("synthetic"),
         "--expect-url",
         "ws://127.0.0.1:19123",
+        "--token-env",
+        "OPENCLAW_MANAGED_GATEWAY_RPC_TOKEN",
         "--timeout",
         "10000",
       ]);
       expect(options).toMatchObject({ killProcessTree: true });
       if (typeof options === "number") throw new Error("expected options");
-      expect(options.preparedEnv).toMatchObject({ OPENCLAW_PROFILE: "managed" });
+      expect(options.preparedEnv).toMatchObject({
+        OPENCLAW_PROFILE: "managed",
+        OPENCLAW_MANAGED_GATEWAY_RPC_TOKEN: "synthetic-launch-token",
+      });
       expect(options.preparedEnv).not.toHaveProperty("OPENCLAW_GATEWAY_TOKEN");
       expect(options.preparedEnv).not.toHaveProperty("OPENCLAW_GATEWAY_URL");
       expect(argv.join(" ")).not.toContain("secret");

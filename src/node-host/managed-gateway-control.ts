@@ -1,4 +1,5 @@
 import { isSameGatewayLockIdentity } from "../infra/gateway-lock-payload.js";
+import { generateSecureToken } from "../infra/secure-random.js";
 import {
   startManagedGatewayProcess,
   type ManagedGatewayLaunch,
@@ -15,16 +16,22 @@ export type ManagedGatewayControl = {
   request(
     action: ManagedGatewayAction,
     sharedRoot?: string | null,
-  ): Promise<{ state: ManagedGatewayState; sharedRoot?: string; sharedRootEditable?: true }>;
+  ): Promise<{
+    state: ManagedGatewayState;
+    sharedRoot?: string;
+    sharedRootEditable?: true;
+    unmanageable?: true;
+  }>;
   /**
    * Runs a native request against the already-started child. Never starts it. The signal aborts and the
    * result is discarded if the parent connection, the child process or its generation changes.
    */
-  query<T>(run: (signal: AbortSignal, port: number) => Promise<T>): Promise<T>;
+  query<T>(run: (signal: AbortSignal, port: number, token: string) => Promise<T>): Promise<T>;
   close(): Promise<void>;
 };
 
 type Entry = {
+  token: string;
   handle?: ManagedGatewayProcess;
   exitError?: Error;
   stopping?: boolean;
@@ -92,16 +99,19 @@ export function createManagedGatewayControl(params: {
   };
 
   let sharedRootEditable = false;
+  let unmanageable = false;
   const readSharedRoot = async () => {
     if (!params.sharedRootConfig) return;
     const result = await params.sharedRootConfig.read();
     params.launch.sharedRoot = result.root;
     sharedRootEditable = result.editable;
+    unmanageable = result.unmanageable === true;
   };
   const status = () => ({
     state,
     ...(params.launch.sharedRoot ? { sharedRoot: params.launch.sharedRoot } : {}),
     ...(sharedRootEditable ? { sharedRootEditable: true as const } : {}),
+    ...(unmanageable ? { unmanageable: true as const } : {}),
   });
 
   const startCurrent = async (startGeneration: number) => {
@@ -115,7 +125,14 @@ export function createManagedGatewayControl(params: {
     if (closed || !connected || startGeneration !== generation) {
       throw new Error("Managed Gateway start rejected: parent connection was lost");
     }
-    const entry: Entry = { queries: new Set() };
+    if (unmanageable) {
+      state = "failed";
+      return;
+    }
+    const entry: Entry = {
+      token: generateSecureToken({ bytes: 32, redact: true }),
+      queries: new Set(),
+    };
     const onUnexpectedExit = (error: Error) => {
       entry.exitError = error;
       abortQueries(entry);
@@ -127,7 +144,7 @@ export function createManagedGatewayControl(params: {
     };
     let handle: ManagedGatewayProcess;
     try {
-      handle = await startProcess({ launch: params.launch, onUnexpectedExit });
+      handle = await startProcess({ launch: params.launch, token: entry.token, onUnexpectedExit });
     } catch (error) {
       state = "failed";
       report(error instanceof Error ? error : new Error(String(error)));
@@ -194,6 +211,11 @@ export function createManagedGatewayControl(params: {
         };
         return enqueue(async () => {
           assertCurrent();
+          await readSharedRoot();
+          assertCurrent();
+          if (unmanageable) {
+            throw new Error("Gateway refuses managed takeover");
+          }
           if (!params.sharedRootConfig || sharedRoot === undefined)
             throw new Error("Shared workspace configuration unavailable");
           params.launch.sharedRoot = await params.sharedRootConfig.write(sharedRoot, assertCurrent);
@@ -228,7 +250,7 @@ export function createManagedGatewayControl(params: {
       try {
         const owner = await entry.handle.verifyServing(controller.signal);
         controller.signal.throwIfAborted();
-        const result = await run(controller.signal, owner.port);
+        const result = await run(controller.signal, owner.port, entry.token);
         if (controller.signal.aborted || !isCurrent()) {
           throw new Error("Managed Gateway query result discarded: child or parent changed");
         }

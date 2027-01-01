@@ -304,3 +304,35 @@ describe("createManagedGatewayControl (real synthetic subprocess)", () => {
     await control.close();
   });
 });
+
+it("refuses to start or change shared roots when the owner opts out", async () => {
+  const { startProcess, spy } = fakeStarter();
+  const write = vi.fn(async () => undefined);
+  const control = createManagedGatewayControl({
+    launch,
+    startProcess,
+    sharedRootConfig: { read: async () => ({ editable: false, unmanageable: true }), write },
+  });
+  control.parentConnected();
+  expect(await control.request("start")).toEqual({ state: "failed", unmanageable: true });
+  expect(spy).not.toHaveBeenCalled();
+  await expect(control.request("setSharedRoot", "/srv/shared")).rejects.toThrow();
+  expect(write).not.toHaveBeenCalled();
+  await control.close();
+});
+
+it("issues a new private credential for each explicit child generation", async () => {
+  const { startProcess, spy } = fakeStarter();
+  const control = createManagedGatewayControl({ launch, startProcess });
+  control.parentConnected();
+  await control.request("start");
+  const first = await control.query(async (_signal, _port, token) => token);
+  await control.request("stop");
+  await control.request("start");
+  const second = await control.query(async (_signal, _port, token) => token);
+  expect(first).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+  expect(second).not.toBe(first);
+  expect(spy.mock.calls[0]?.[0]).toMatchObject({ token: first });
+  expect(spy.mock.calls[1]?.[0]).toMatchObject({ token: second });
+  await control.close();
+});

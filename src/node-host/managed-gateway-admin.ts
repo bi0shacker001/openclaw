@@ -16,9 +16,16 @@ import {
   PluginsListResultSchema,
   PluginsSetEnabledResultSchema,
 } from "../../packages/gateway-protocol/src/schema/plugins.js";
+import {
+  buildManagedAgentSettingsPatch,
+  managedAgentSettingsUpdateSchema,
+  readManagedAgentSettings,
+} from "./managed-gateway-agent-settings.js";
 
 /** The parent may use these existing native child RPCs, not an arbitrary Gateway proxy. */
 export const MANAGED_GATEWAY_ADMIN_OPERATIONS = [
+  "agent.settings.get",
+  "agent.settings.update",
   "plugins.list",
   "plugins.setEnabled",
   "plugins.update",
@@ -29,7 +36,12 @@ export const MANAGED_GATEWAY_ADMIN_OPERATIONS = [
 export type ManagedGatewayAdminOperation = (typeof MANAGED_GATEWAY_ADMIN_OPERATIONS)[number];
 export type ManagedGatewayAdminRunner = (
   method:
-    | Exclude<ManagedGatewayAdminOperation, "plugins.update">
+    | Exclude<
+        ManagedGatewayAdminOperation,
+        "plugins.update" | "agent.settings.get" | "agent.settings.update"
+      >
+    | "config.get"
+    | "config.patch"
     | "plugins.install"
     | "plugins.inspect",
   params: unknown,
@@ -82,6 +94,19 @@ export function parseManagedGatewayAdminRequest(value: unknown) {
     invalid();
   }
   switch (operation) {
+    case "agent.settings.get": {
+      if (Object.keys(params).length !== 0) {
+        invalid();
+      }
+      return { agentId, operation, params: {} } as const;
+    }
+    case "agent.settings.update": {
+      const parsed = managedAgentSettingsUpdateSchema.safeParse(params);
+      if (!parsed.success) {
+        invalid();
+      }
+      return { agentId, operation, params: parsed.data } as const;
+    }
     case "plugins.list":
     case "secrets.store.list":
       if (Object.keys(params).length !== 0) {
@@ -303,7 +328,9 @@ export async function runManagedGatewayAdmin(
 ) {
   const request = parseManagedGatewayAdminRequest(value);
   const mutating =
-    request.operation !== "plugins.list" && request.operation !== "secrets.store.list";
+    request.operation !== "plugins.list" &&
+    request.operation !== "secrets.store.list" &&
+    request.operation !== "agent.settings.get";
   if (options.signal?.aborted) {
     throw new ManagedGatewayAdminError(
       "unconfirmed",
@@ -313,6 +340,40 @@ export async function runManagedGatewayAdmin(
   let mutationDispatched = false;
   try {
     let reply: unknown;
+    if (
+      request.operation === "agent.settings.get" ||
+      request.operation === "agent.settings.update"
+    ) {
+      const current = readManagedAgentSettings(
+        await runner("config.get", {}, options.signal),
+        request.agentId,
+      );
+      options.signal?.throwIfAborted();
+      if (request.operation === "agent.settings.get") {
+        return { agentId: request.agentId, operation: request.operation, ...current };
+      }
+      if (current.revision !== request.params.revision) {
+        throw new ManagedGatewayAdminError(
+          "invalid-request",
+          "The managed agent settings changed. Reload them before saving.",
+        );
+      }
+      mutationDispatched = true;
+      reply = await runner(
+        "config.patch",
+        buildManagedAgentSettingsPatch(request.agentId, request.params),
+        options.signal,
+      );
+      if (!isRecord(reply) || reply.ok !== true) {
+        throw new Error("Invalid native config receipt");
+      }
+      options.signal?.throwIfAborted();
+      const saved = readManagedAgentSettings(
+        await runner("config.get", {}, options.signal),
+        request.agentId,
+      );
+      return { agentId: request.agentId, operation: request.operation, ok: true, ...saved };
+    }
     if (request.operation === "plugins.update") {
       const catalog = await runner(
         "plugins.list",
@@ -345,6 +406,9 @@ export async function runManagedGatewayAdmin(
     options.signal?.throwIfAborted();
     return { agentId: request.agentId, operation: request.operation, ...project(request, reply) };
   } catch (error) {
+    if (error instanceof ManagedGatewayAdminError) {
+      throw error;
+    }
     if (
       request.operation === "plugins.update" &&
       error instanceof ManagedGatewayPluginConsentRequired &&

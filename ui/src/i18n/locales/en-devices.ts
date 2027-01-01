@@ -219,6 +219,12 @@ const enDevices = {
       stateStopped: "stopped",
       stateStarted: "running",
       stateFailed: "failed",
+      unmanageable:
+        "This Gateway refuses managed takeover. Change gateway.unmanageable on the node to allow it.",
+      agentSettings: "Managed agent settings",
+      agentSettingsDescription:
+        "Edit the listed agent preferences as JSON. Omitted fields stay unchanged; use null to reset a preference or individual tool policy key.",
+      invalidSettings: "Enter a JSON object with supported agent settings.",
       status: "Check status",
       start: "Start",
       stop: "Stop",

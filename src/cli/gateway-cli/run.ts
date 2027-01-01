@@ -47,6 +47,7 @@ import {
   findVerifiedGatewayListenerPidsOnPortSync,
   formatGatewayPidList,
 } from "../../infra/gateway-processes.js";
+import { getParentManagedGatewayToken } from "../../infra/managed-gateway-mode.js";
 import type { RespawnSupervisor } from "../../infra/supervisor-markers.js";
 import { parseTcpPort } from "../../infra/tcp-port.js";
 import { setConsoleSubsystemFilter, setConsoleTimestampPrefix } from "../../logging/console.js";
@@ -592,8 +593,10 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
     return;
   }
   const miskeys = extractGatewayMiskeys(snapshot.parsed);
-  const authOverride =
-    authMode || passwordRaw || tokenRaw || authModeRaw
+  const managedToken = getParentManagedGatewayToken();
+  const authOverride: NonNullable<OpenClawConfig["gateway"]>["auth"] = managedToken
+    ? { mode: "token" as const, token: managedToken, allowTailscale: false }
+    : authMode || passwordRaw || tokenRaw || authModeRaw
       ? {
           ...(authMode ? { mode: authMode } : {}),
           ...(tokenRaw ? { token: tokenRaw } : {}),

@@ -252,6 +252,7 @@ export function registerGatewayCli(program: Command) {
       .command("call")
       .description("Call a Gateway method")
       .argument("<method>", "Method name (health/status/system-presence/cron.*)")
+      .option("--token-env <name>", "Read the Gateway token from this environment variable")
       .option(
         "--expect-url <url>",
         "Fail if the resolved Gateway URL differs; preserves configured authentication",
@@ -275,6 +276,21 @@ export function registerGatewayCli(program: Command) {
               ? { ...opts, timeout: String(SETUP_INFERENCE_DETECT_RPC_TIMEOUT_MS) }
               : opts;
           const rpcOpts = resolveGatewayRpcOptionsWithLocalPort(callOpts, command);
+          if (opts.tokenEnv !== undefined) {
+            if (
+              typeof opts.tokenEnv !== "string" ||
+              !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(opts.tokenEnv) ||
+              rpcOpts.token ||
+              rpcOpts.password
+            ) {
+              throw new Error("--token-env requires a valid variable name and no other credential");
+            }
+            const token = process.env[opts.tokenEnv];
+            if (!token?.trim()) {
+              throw new Error("--token-env variable is unset or empty");
+            }
+            rpcOpts.token = token;
+          }
           const params = await resolveGatewayCallParams(
             opts,
             command.getOptionValueSource("params") === "cli",

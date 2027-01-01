@@ -171,6 +171,7 @@ const CORE_RELOAD_POLICIES: ReloadPolicy[] = [
       "mcp.apps",
       "secrets.egressProxy",
       "gateway.portals",
+      "gateway.unmanageable",
     ],
     kind: "restart",
   },

@@ -9,6 +9,7 @@ import type { DeferredHookWake } from "../cron/wake-contract.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { closeHttpServers } from "../infra/http-server-lifecycle.js";
+import { isParentManagedGatewayExecution } from "../infra/managed-gateway-mode.js";
 import { captureSqliteReadOnlyWorkerScope } from "../infra/sqlite-readonly-worker-context.js";
 import type { GatewayTlsRuntime } from "../infra/tls/gateway.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
@@ -188,6 +189,9 @@ export async function createGatewayHttpTransport(params: {
     ));
   };
   const handleHooksRequest: HooksRequestHandler = async (req, res) => {
+    if (isParentManagedGatewayExecution()) {
+      return false;
+    }
     const hooksConfig = params.hooksConfig();
     if (!hooksConfig) {
       return false;
@@ -219,6 +223,9 @@ export async function createGatewayHttpTransport(params: {
   };
 
   const handleMcpOAuthCallbackRequest = async (req: IncomingMessage, res: ServerResponse) => {
+    if (isParentManagedGatewayExecution()) {
+      return false;
+    }
     const { handleMcpOAuthCallback } = await import("./mcp-oauth-callback.js");
     return await handleMcpOAuthCallback(req, res, {
       config: loadRuntimeConfig(),
@@ -234,6 +241,9 @@ export async function createGatewayHttpTransport(params: {
     pathContext,
     dispatchContext,
   ) => {
+    if (isParentManagedGatewayExecution()) {
+      return false;
+    }
     if (loadedPluginRequestHandler) {
       return await loadedPluginRequestHandler(req, res, pathContext, dispatchContext);
     }
@@ -257,6 +267,9 @@ export async function createGatewayHttpTransport(params: {
     pathContext,
     dispatchContext,
   ) => {
+    if (isParentManagedGatewayExecution()) {
+      return false;
+    }
     if (loadedPluginUpgradeHandler) {
       return await loadedPluginUpgradeHandler(req, socket, head, pathContext, dispatchContext);
     }
@@ -274,12 +287,24 @@ export async function createGatewayHttpTransport(params: {
     return await loadedPluginUpgradeHandler(req, socket, head, pathContext, dispatchContext);
   };
   const shouldEnforcePluginGatewayAuth = (pathContext: PluginRoutePathContext): boolean => {
-    return shouldEnforceGatewayAuthForPluginPath(resolvePluginRouteRegistry(), pathContext);
+    // Managed children do not serve plugin HTTP upgrades. Do not require
+    // header credentials on the ordinary Gateway WebSocket handshake, which
+    // authenticates the parent token in its connect frame instead.
+    return (
+      !isParentManagedGatewayExecution() &&
+      shouldEnforceGatewayAuthForPluginPath(resolvePluginRouteRegistry(), pathContext)
+    );
   };
   const isPluginAuthenticatedRoute = (pathContext: PluginRoutePathContext): boolean => {
-    return isPluginAuthenticatedRoutePath(resolvePluginRouteRegistry(), pathContext);
+    return (
+      !isParentManagedGatewayExecution() &&
+      isPluginAuthenticatedRoutePath(resolvePluginRouteRegistry(), pathContext)
+    );
   };
   const resolvePluginNodeCapabilityRoute = (pathContext: PluginRoutePathContext) => {
+    if (isParentManagedGatewayExecution()) {
+      return undefined;
+    }
     const coreCanvasCapability = isCoreCanvasHostEnabled(loadRuntimeConfig())
       ? resolveCanvasNodeCapability(pathContext.candidates)
       : undefined;
@@ -610,13 +635,17 @@ export async function createGatewayHttpTransport(params: {
         throw new Error("Gateway HTTP server failed to start");
       }
       params.onListening?.();
-      if (!params.updateCanary) {
+      if (!params.updateCanary && !isParentManagedGatewayExecution()) {
         await portalService.startIngress();
       }
-      if (!params.updateCanary && params.cfg.mcp?.apps?.enabled === true) {
+      if (
+        !params.updateCanary &&
+        !isParentManagedGatewayExecution() &&
+        params.cfg.mcp?.apps?.enabled === true
+      ) {
         await startSandboxHost();
       }
-      if (!params.updateCanary) {
+      if (!params.updateCanary && !isParentManagedGatewayExecution()) {
         startPluginLegacyListeners({
           gatewayServer: httpServer,
           httpServers,

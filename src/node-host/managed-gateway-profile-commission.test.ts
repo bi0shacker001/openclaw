@@ -88,3 +88,16 @@ it("uses an ordinary symlinked service home without aliasing the node state", as
     await fs.stat(path.join(actual, ".openclaw-managed-synthetic/openclaw.json")),
   ).toMatchObject({ size: expect.any(Number) });
 });
+
+it("does not adopt or rewrite a Gateway that refuses takeover", async () => {
+  const f = await fixture();
+  const input = { ...f, agentId: "synthetic" };
+  const profile = await commissionManagedGatewayProfile(input);
+  const configPath = path.join(f.home, ".openclaw-" + profile, "openclaw.json");
+  const config = JSON.parse(await fs.readFile(configPath, "utf8"));
+  config.gateway.unmanageable = true;
+  const optedOut = JSON.stringify(config, null, 2);
+  await fs.writeFile(configPath, optedOut);
+  await expect(commissionManagedGatewayProfile(input)).rejects.toThrow("refuses managed takeover");
+  expect(await fs.readFile(configPath, "utf8")).toBe(optedOut);
+});

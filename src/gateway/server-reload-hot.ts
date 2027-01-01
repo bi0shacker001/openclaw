@@ -16,6 +16,7 @@ import { getRuntimeConfig } from "../config/io.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobsStorePathFromConfigAsync } from "../cron/store/paths.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { isParentManagedGatewayExecution } from "../infra/managed-gateway-mode.js";
 import { resetDirectoryCache } from "../infra/outbound/target-resolver.js";
 import { setGatewayRestartPolicy } from "../infra/restart.js";
 import { PluginRuntimeApplicationError, getPluginRuntimeGeneration } from "../plugins/lifecycle.js";
@@ -111,11 +112,13 @@ export function createGatewayReloadHandlers(
       );
 
     if (plan.reloadHooks || plan.refreshHooksPolicy) {
-      nextState.hooksConfig = resolveHooksConfig(nextConfig);
+      nextState.hooksConfig = isParentManagedGatewayExecution()
+        ? null
+        : resolveHooksConfig(nextConfig);
     }
     nextState.hookClientIpConfig = resolveHookClientIpConfig(nextConfig);
     const internalHooks =
-      plan.reloadInternalHooks || plan.reloadPlugins
+      !isParentManagedGatewayExecution() && (plan.reloadInternalHooks || plan.reloadPlugins)
         ? await (
             await import("../hooks/loader.js")
           ).prepareInternalHooks(
@@ -277,7 +280,7 @@ export function createGatewayReloadHandlers(
           params.setState(nextState);
           runtimeCommitted = true;
         }
-        if (plan.reloadHooks) {
+        if (plan.reloadHooks && !isParentManagedGatewayExecution()) {
           commitHookTransformMappingReload();
         }
         internalHooks?.commit();
@@ -606,7 +609,7 @@ export function createGatewayReloadHandlers(
         reconcileTailscaleSandboxRoute(nextConfig.mcp?.apps?.sandboxOrigin);
       }
 
-      if (plan.restartGmailWatcher) {
+      if (plan.restartGmailWatcher && !isParentManagedGatewayExecution()) {
         const restartAbortController =
           params.createGmailRestartAbortController?.() ?? new AbortController();
         try {

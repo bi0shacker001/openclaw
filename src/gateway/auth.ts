@@ -6,6 +6,10 @@ import {
 import { isRedactedSecretValue } from "../config/redact-sentinel.js";
 import type { GatewayAuthConfig, GatewayTrustedProxyConfig } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  getParentManagedGatewayToken,
+  isParentManagedGatewayExecution,
+} from "../infra/managed-gateway-mode.js";
 import type { GatewayIngressPrincipal } from "../plugins/gateway-ingress.types.js";
 import { safeEqualSecret } from "../security/secret-equal.js";
 import { delegatedProfileAuthority } from "../state/user-profile-delegation.js";
@@ -518,6 +522,22 @@ async function authorizeGatewayConnectCore(
     resetOnSuccess,
     ingressAttribution,
   } = resolveGatewayAuthRequestContext(params);
+  if (isParentManagedGatewayExecution()) {
+    const rateLimitResult = rejectIfRateLimited({ limiter, ip: subject, rateLimitScope });
+    if (rateLimitResult) {
+      return rateLimitResult;
+    }
+    return await authorizeSharedSecretAuth({
+      method: "token",
+      configuredSecret: getParentManagedGatewayToken(),
+      providedSecret: connectAuth?.token,
+      limiter,
+      ip: subject,
+      rateLimitScope,
+      deferRateLimitFailure: params.deferRateLimitFailure,
+      resetOnSuccess,
+    });
+  }
   const allowTailscaleHeaderAuth = shouldAllowTailscaleHeaderAuth(authSurface);
   const explicitSharedSecretAuth = hasExplicitSharedSecretAuth(connectAuth);
 

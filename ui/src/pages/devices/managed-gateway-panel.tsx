@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
 import { Check } from "typebox/value";
 import { readCapabilityConsentErrorDetails } from "../../../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import { PluginsInspectResultSchema } from "../../../../packages/gateway-protocol/src/schema/plugins.js";
@@ -50,12 +50,17 @@ export function ManagedGatewayPanel(props: {
   const [state, setState] = createSignal<ManagedLifecycleState>();
   const [sharedRoot, setSharedRoot] = createSignal<string>();
   const [sharedRootEditable, setSharedRootEditable] = createSignal(false);
+  const [unmanageable, setUnmanageable] = createSignal(false);
   const [sharedRootDraft, setSharedRootDraft] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [notice, setNotice] = createSignal<Notice>();
   const [restartRequired, setRestartRequired] = createSignal(false);
   const [plugins, setPlugins] = createSignal<{ mutationAllowed: boolean; list: ManagedPlugin[] }>();
   const [secrets, setSecrets] = createSignal<{ ownerId?: string; list: ManagedSecret[] }>();
+  const [agentSettings, setAgentSettings] = createSignal<{
+    revision: string;
+    settings: Record<string, unknown>;
+  }>();
   const [confirmDelete, setConfirmDelete] = createSignal<string>();
   const [review, setReview] = createSignal<
     ManagedGatewayPluginReview & { nodeId: string; agentId: string }
@@ -125,9 +130,11 @@ export function ManagedGatewayPanel(props: {
     });
     const next = parseLifecycleState(payload);
     if (!next) {
+      setAgentSettings(undefined);
       setState(undefined);
       setSharedRoot(undefined);
       setSharedRootEditable(false);
+      setUnmanageable(false);
       setPlugins(undefined);
       setSecrets(undefined);
       setConfirmDelete(undefined);
@@ -140,10 +147,12 @@ export function ManagedGatewayPanel(props: {
       isRecord(payload) && typeof payload.sharedRoot === "string" ? payload.sharedRoot : undefined;
     setSharedRoot(selectedRoot);
     setSharedRootEditable(isRecord(payload) && payload.sharedRootEditable === true);
+    setUnmanageable(isRecord(payload) && payload.unmanageable === true);
     setSharedRootDraft(selectedRoot ?? "");
     if (next !== "started") {
       setPlugins(undefined);
       setSecrets(undefined);
+      setAgentSettings(undefined);
       setConfirmDelete(undefined);
     }
     if (action === "start" && next === "started") {
@@ -161,10 +170,42 @@ export function ManagedGatewayPanel(props: {
     });
   }
 
+  function acceptAgentSettings(payload: unknown): boolean {
+    if (
+      !isRecord(payload) ||
+      payload.agentId !== props.agentId ||
+      typeof payload.revision !== "string" ||
+      !isRecord(payload.settings)
+    ) {
+      return false;
+    }
+    setAgentSettings({ revision: payload.revision, settings: payload.settings });
+    return true;
+  }
+
+  async function saveAgentSettings(settings: Record<string, unknown>) {
+    const current = agentSettings();
+    const agentId = props.agentId;
+    if (!current || !started() || busy()) {
+      return;
+    }
+    const payload = await admin("agent.settings.update", { revision: current.revision, settings });
+    if (agentId !== props.agentId) {
+      return;
+    }
+    if (!isRecord(payload) || payload.ok !== true || !acceptAgentSettings(payload)) {
+      setAgentSettings(undefined);
+      setNotice("unconfirmed");
+      return;
+    }
+    setNotice("done");
+  }
+
   async function refresh() {
     setReview(undefined);
     setPlugins(undefined);
     setSecrets(undefined);
+    setAgentSettings(undefined);
     setConfirmDelete(undefined);
     const pluginResult = parsePluginList(await admin("plugins.list", {}));
     if (!pluginResult) {
@@ -179,6 +220,9 @@ export function ManagedGatewayPanel(props: {
     }
     setPlugins({ mutationAllowed: pluginResult.mutationAllowed, list: pluginResult.plugins });
     setSecrets({ ownerId: secretResult.ownerId, list: secretResult.entries });
+    if (!acceptAgentSettings(await admin("agent.settings.get", {}))) {
+      setNotice("failed");
+    }
   }
 
   /** Mutations report only the verified receipt; the user explicitly refreshes to re-read. */
@@ -261,6 +305,11 @@ export function ManagedGatewayPanel(props: {
           <span class="settings-row__title" role="status">
             {t("devices.managedGateway.state", { state: stateLabel() })}
           </span>
+          <Show when={unmanageable()}>
+            <span class="settings-row__desc" role="status">
+              {t("devices.managedGateway.unmanageable")}
+            </span>
+          </Show>
           <Show when={sharedRoot()}>
             <span class="settings-row__desc">
               {t("devices.managedGateway.sharedRoot", { path: sharedRoot() ?? "" })}
@@ -286,7 +335,7 @@ export function ManagedGatewayPanel(props: {
             </button>
             <button
               class="btn btn--sm"
-              disabled={busy() || started()}
+              disabled={busy() || started() || unmanageable()}
               onClick={() => void lifecycle("start")}
             >
               {t("devices.managedGateway.start")}
@@ -347,6 +396,15 @@ export function ManagedGatewayPanel(props: {
             </button>
           </div>
         </div>
+      </Show>
+      <Show when={props.admin && started() ? agentSettings() : undefined} keyed>
+        {(current) => (
+          <AgentSettingsEditor
+            settings={current.settings}
+            busy={busy()}
+            onSave={(settings) => void saveAgentSettings(settings)}
+          />
+        )}
       </Show>
       <Show when={props.admin && started() ? plugins() : undefined}>
         {(loaded) => (
@@ -441,6 +499,56 @@ export function ManagedGatewayPanel(props: {
         )}
       </Show>
     </SettingsSection>
+  );
+}
+
+function AgentSettingsEditor(props: {
+  settings: Record<string, unknown>;
+  busy: boolean;
+  onSave: (settings: Record<string, unknown>) => void;
+}) {
+  const original = untrack(() => JSON.stringify(props.settings, null, 2));
+  const [draft, setDraft] = createSignal(original);
+  const [invalid, setInvalid] = createSignal(false);
+  function save() {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(draft());
+    } catch {
+      setInvalid(true);
+      return;
+    }
+    if (!isRecord(parsed) || Object.keys(parsed).length === 0) {
+      setInvalid(true);
+      return;
+    }
+    setInvalid(false);
+    props.onSave(parsed);
+  }
+  return (
+    <div class="settings-row">
+      <details class="settings-row__text">
+        <summary class="settings-row__title">{t("devices.managedGateway.agentSettings")}</summary>
+        <p class="settings-row__desc">{t("devices.managedGateway.agentSettingsDescription")}</p>
+        <textarea
+          class="input"
+          rows={8}
+          aria-label={t("devices.managedGateway.agentSettings")}
+          value={draft()}
+          onInput={(event) => setDraft(event.currentTarget.value)}
+          disabled={props.busy}
+          spellcheck="false"
+        />
+        <Show when={invalid()}>
+          <p class="settings-row__desc" role="alert">
+            {t("devices.managedGateway.invalidSettings")}
+          </p>
+        </Show>
+        <button class="btn btn--sm" disabled={props.busy || draft() === original} onClick={save}>
+          {t("common.save")}
+        </button>
+      </details>
+    </div>
   );
 }
 

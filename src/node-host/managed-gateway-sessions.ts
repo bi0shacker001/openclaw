@@ -4,6 +4,10 @@ import { readCapabilityConsentErrorDetails } from "../../packages/gateway-protoc
 import { resolveProfileStateDir } from "../cli/profile-utils.js";
 import { createConfigIO } from "../config/io.factory.js";
 import { resolveConfigPath, resolveGatewayPort } from "../config/paths.js";
+import {
+  assertManagedGatewayAllowed,
+  MANAGED_GATEWAY_RPC_TOKEN_ENV,
+} from "../infra/managed-gateway-mode.js";
 import { resolveCurrentOpenClawCliInvocation } from "../infra/openclaw-cli-invocation.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -67,6 +71,7 @@ export async function resolveManagedGatewayExpectedUrl(
     throw new Error("Managed Gateway profile config is invalid");
   }
   const config = snapshot.runtimeConfig;
+  assertManagedGatewayAllowed(config);
   if (config.gateway?.mode === "remote") {
     throw new Error("Managed Gateway profile must use a local Gateway");
   }
@@ -129,6 +134,7 @@ export function projectManagedGatewaySessions(
 /** Native local child RPC transport. Callers admit a fixed operation before reaching this helper. */
 export async function callManagedGatewayLocalRpc(params: {
   launch: ManagedGatewayLaunch;
+  token: string;
   method: string;
   rpcParams: unknown;
   expectedServingPort?: number;
@@ -165,6 +171,8 @@ export async function callManagedGatewayLocalRpc(params: {
     ...(params.useStdin ? ["--params-stdin"] : ["--params", input]),
     "--expect-url",
     expectedUrl,
+    "--token-env",
+    MANAGED_GATEWAY_RPC_TOKEN_ENV,
     "--timeout",
     String(timeoutMs),
     ...(params.admin ? ["--admin"] : []),
@@ -173,7 +181,11 @@ export async function callManagedGatewayLocalRpc(params: {
     [invocation.command, ...invocation.args],
     {
       cwd: tryProcessCwd() ?? invocation.cwd,
-      preparedEnv: { ...buildManagedGatewayEnv(env, params.launch), ...invocation.env },
+      preparedEnv: {
+        ...buildManagedGatewayEnv(env, params.launch),
+        ...invocation.env,
+        [MANAGED_GATEWAY_RPC_TOKEN_ENV]: params.token,
+      },
       ...(params.useStdin ? { input } : {}),
       timeoutMs: timeoutMs + 2000,
       maxOutputBytes: MAX_OUTPUT_BYTES,
@@ -210,6 +222,7 @@ export async function callManagedGatewayLocalRpc(params: {
 
 export async function listManagedGatewaySessions(params: {
   launch: ManagedGatewayLaunch;
+  token: string;
   agentId: string;
   expectedServingPort?: number;
   signal: AbortSignal;

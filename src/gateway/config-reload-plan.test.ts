@@ -305,6 +305,7 @@ describe("Gateway core reload policy", () => {
       "mcp.apps.enabled",
       "gateway.auth.token",
       "gateway.bind",
+      "gateway.unmanageable",
       "gateway.controlUi.root",
       "browser.enabled",
       "gateway.auth.mode",
