@@ -59,6 +59,10 @@ import { captureRequiredDeviceDispatchOwner } from "./worker-environments/requir
 import type { ensureWorkerSessionPlacement } from "./worker-environments/session-placement-lifecycle.js";
 import { createWorkerPlacementRedispatch } from "./worker-environments/worker-placement-redispatch.js";
 
+function mainSessionIdentity(sessionId: string) {
+  return { agentId: "main", sessionKey: `agent:main:${sessionId}`, sessionId };
+}
+
 function requiredDevice(
   settings: { device: string; inference?: "gateway" | "worker" },
   { provider = "device", requiredProfile = "dedicated-native" } = {},
