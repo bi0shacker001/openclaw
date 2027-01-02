@@ -18,8 +18,13 @@ import {
 import { resolveLocalNodeId } from "../../node-host/local-id.js";
 import type { NodeListNode } from "../../shared/node-list-types.js";
 import { recordRemoteNodeInfo, refreshRemoteNodeBins } from "../../skills/runtime/remote.js";
+import { VERSION } from "../../version.js";
 import { readKnownNodeCatalog, withSshNodes } from "../node-catalog-read.js";
-import { updateNodeRunnerInventory } from "../node-registry-private.js";
+import {
+  canRequestNodeLauncherRefresh,
+  canRequestNodeUpdate,
+  updateNodeRunnerInventory,
+} from "../node-registry-private.js";
 import type { NodeSession } from "../node-registry.js";
 import {
   hasAuthorizedClientPluginNodeCapabilityUrl,
@@ -81,6 +86,20 @@ async function listNodesForClient(params: {
     : inventory;
   const nodes = catalogNodes.map((node) => {
     const managedBindingAgentId = node.paired ? managedBindings.get(node.nodeId) : undefined;
+    const live = connectedNodes.find((entry) => entry.nodeId === node.nodeId);
+    // A legacy supervisor may not report runner proof until its native
+    // launcher is refreshed. The update handler rechecks the binding and
+    // requires signed managed proof before dispatching the reinstall.
+    const canRecoverManagedLauncher =
+      managedBindingAgentId !== undefined &&
+      Boolean(cfg.cloudWorkers?.requiredAgentDevices?.[managedBindingAgentId]?.workspacePath) &&
+      live?.version === VERSION &&
+      !node.workerHost &&
+      canRequestNodeUpdate(params.context.nodeRegistry, live) &&
+      canRequestNodeLauncherRefresh(params.context.nodeRegistry, live);
+    if (canRecoverManagedLauncher) {
+      return { ...node, managedBindingAgentId, forceUpdateSupported: true as const };
+    }
     return node.nodeId === localNodeId || managedBindingAgentId !== undefined
       ? {
           ...node,

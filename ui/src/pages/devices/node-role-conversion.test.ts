@@ -54,3 +54,11 @@ test("offers the exact new native profile when the ordinary device has no config
     { agentId: "crabigail", profileId: "managed-crabigail" },
   ]);
 });
+
+test("offers the implicit main persona before any session exists", () => {
+  assert.deepEqual(nodeRoleSelections({}, "one"), [{ agentId: "main", profileId: "managed-main" }]);
+  assert.deepEqual(nodeRoleSelections({ agents: { defaults: {} } }, "one"), [
+    { agentId: "main", profileId: "managed-main" },
+  ]);
+  assert.deepEqual(nodeRoleSelections({ agents: { entries: {} } }, "one"), []);
+});

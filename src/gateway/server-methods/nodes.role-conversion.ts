@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { listAgentIds } from "../../agents/agent-roster.js";
 import { mutateConfigFileWithRetry } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -26,7 +27,6 @@ import {
   type PendingNodeRoleConversion as Pending,
 } from "../node-role-conversion-state.js";
 import type { NodeSession } from "../node-session.types.js";
-import { isConfiguredAgent } from "./agents-config-mutations.js";
 import { startNativeNodeUpdate } from "./nodes.pairing.js";
 import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
 import type { GatewayRequestContext } from "./shared-types.js";
@@ -69,7 +69,7 @@ function validateSelection(
   );
   const profile = cfg.cloudWorkers?.profiles?.[profileId];
   if (
-    !isConfiguredAgent(cfg, agentId) ||
+    !listAgentIds(cfg).includes(agentId) ||
     conflicting ||
     (previous && (previous.deviceId !== nodeId || previous.profileId !== profileId))
   ) {
@@ -280,7 +280,10 @@ export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
               "The updated device has not enabled conversion. Check pending device permissions.",
             );
           let refreshed = await getNodeWorkerSupervisorTransport(registry).getCurrentNode(nodeId);
-          if (legacyPersona) {
+          const expectedLegacyWorkspace =
+            legacyPersona?.workspacePath ??
+            (previousBinding?.workerType === "persona" ? previousBinding.workspacePath : undefined);
+          if (legacyPersona || previousBinding?.workerType === "persona") {
             for (
               let attempt = 0;
               (!refreshed || refreshed.connId !== ready.connId) && attempt < 30;
@@ -295,15 +298,22 @@ export const nodeRoleConversionHandlers: GatewayRequestHandlers = {
           }
           const refreshedPersona = refreshed?.workerHost.persona;
           if (
-            legacyPersona
-              ? !refreshed ||
-                refreshed.connId !== ready.connId ||
-                refreshedPersona?.workerType !== "persona" ||
-                refreshedPersona.agentId !== legacyPersona.agentId ||
-                refreshedPersona.workspacePath !== legacyPersona.workspacePath
-              : Boolean(refreshedPersona)
+            ((legacyPersona || previousBinding?.workerType === "persona") &&
+              (!refreshed || refreshed.connId !== ready.connId || !refreshedPersona)) ||
+            (refreshedPersona &&
+              (refreshed?.connId !== ready.connId ||
+                refreshedPersona.workerType !== "persona" ||
+                refreshedPersona.agentId !== agentId ||
+                (expectedLegacyWorkspace !== undefined &&
+                  refreshedPersona.workspacePath !== expectedLegacyWorkspace)))
           ) {
             throw new Error("The device persona changed during update.");
+          }
+          if (!conversion.legacyPersona && refreshedPersona?.workerType === "persona") {
+            conversion.legacyPersona = {
+              agentId: refreshedPersona.agentId,
+              workspacePath: refreshedPersona.workspacePath,
+            };
           }
           conversion.updating = false;
           conversion.previousConnId = ready.connId;

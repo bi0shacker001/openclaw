@@ -64,6 +64,28 @@ export function registerAgentCreateTests({
       agentDir: "/agents/test-agent",
       onboarding: { status: "completed", sessionKey: "agent:bot-stable:home" },
     };
+    it("creates a persona without starting an unbound required-device chat", async () => {
+      const deviceId = "a".repeat(64);
+      mocks.loadConfigReturn.cloudWorkers = {
+        profiles: {
+          "managed-main": { provider: "device", install: "bundle", settings: { device: deviceId } },
+        },
+        requiredAgentDevices: { main: { profileId: "managed-main", deviceId } },
+      };
+      mocks.loadConfigReturn.session = { mainKey: "home" };
+      const respond = await create({ agentId: "bot-stable", name: "New agent", onboarding: true });
+      expectRespondOk(respond, {
+        ok: true,
+        agentId: "bot-stable",
+        onboarding: {
+          status: "error",
+          sessionKey: "agent:bot-stable:home",
+          error: expect.stringContaining("Assign a managed node in Devices"),
+        },
+      });
+      expect(mocks.prepareAgentOnboarding).not.toHaveBeenCalled();
+      expect(mocks.completeAgentOnboarding).not.toHaveBeenCalled();
+    });
     const preparation = () => ({
       expectedConfigHash: "test-hash",
       assertAuthorityCurrent: vi.fn(),
