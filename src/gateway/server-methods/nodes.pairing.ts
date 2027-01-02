@@ -12,6 +12,7 @@ import {
   validateNodeRenameParams,
   validateNodeUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { isNodePairingGenerationCurrent } from "../../infra/device-pairing-node-state.js";
 import {
   approveNodePairing,
   getPendingNodePairing,
@@ -24,7 +25,6 @@ import {
   listApprovedPairedDeviceRoles,
   removePairedDeviceRole,
 } from "../../infra/device-pairing.js";
-import { isNodePairingGenerationCurrent } from "../../infra/device-pairing-node-state.js";
 import { readForkCompatibilityBridge } from "../../infra/fork-release.js";
 import { isForkVersion, parseForkVersion } from "../../infra/fork-version.js";
 import {
@@ -359,7 +359,10 @@ export async function startNativeNodeUpdate(
   session: NodeSession,
   accepted: (id?: string) => void,
   check?: () => void,
-  options: { force?: boolean } = {},
+  options: {
+    force?: boolean;
+    recoverManagedBinding?: { agentId: string; workspacePath: string };
+  } = {},
 ) {
   let targetVersion = VERSION;
   // Forcing only repairs the exact Gateway version the node already reports.
@@ -392,6 +395,7 @@ export async function startNativeNodeUpdate(
       true,
       check,
       force,
+      options.recoverManagedBinding,
     );
   }
   const result = await dispatchPackage(context, session, targetVersion, check, force);
@@ -425,6 +429,7 @@ function finishNativeCompatibilityUpdate(
   refreshAlreadyRequested: boolean,
   check?: () => void,
   force = false,
+  recoverManagedBinding?: { agentId: string; workspacePath: string },
 ) {
   let activeRequestId = requestId;
   const pending = (async () => {
@@ -457,11 +462,50 @@ function finishNativeCompatibilityUpdate(
     if (!canRequestNodeUpdate(context.nodeRegistry, current)) {
       throw new Error("The refreshed device no longer supports native updates.");
     }
+    // A configured managed node without a current supervisor proof may refresh
+    // its native launcher, but must prove its exact binding before reinstall.
+    let dispatchCheck = check;
+    if (recoverManagedBinding) {
+      const expected = recoverManagedBinding;
+      const assertBinding = () => {
+        check?.();
+        const binding =
+          context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices?.[expected.agentId];
+        if (
+          binding?.workerType !== "managed" ||
+          binding.deviceId !== original.nodeId ||
+          binding.workspacePath !== expected.workspacePath
+        ) {
+          throw new Error("The managed node binding changed during its update.");
+        }
+      };
+      assertBinding();
+      const transport = getNodeWorkerSupervisorTransport(context.nodeRegistry);
+      const proof = await transport.getCurrentNode(current.nodeId, {
+        signal: AbortSignal.timeout(30_000),
+        assertCurrent: assertBinding,
+      });
+      if (
+        !proof ||
+        proof.connId !== current.connId ||
+        proof.workerHost.persona?.workerType !== "managed" ||
+        proof.workerHost.persona.agentId !== expected.agentId ||
+        proof.workerHost.persona.workspacePath !== expected.workspacePath
+      ) {
+        throw new Error("The refreshed node did not prove its configured managed identity.");
+      }
+      dispatchCheck = () => {
+        assertBinding();
+        if (!transport.isCurrent(proof)) {
+          throw new Error("The managed node changed during its update.");
+        }
+      };
+    }
     const id = await dispatchPackage(
       context,
       current,
       desired,
-      check,
+      dispatchCheck,
       force && current.version === desired,
     );
     if (check) return waitForPackage(context, current, id);
@@ -793,16 +837,31 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         );
         return;
       }
+      let recoverManagedBinding: { agentId: string; workspacePath: string } | undefined;
       if (params.force) {
         const proof = await getNodeWorkerSupervisorTransport(context.nodeRegistry).getCurrentNode(
           nodeId,
         );
         const managed =
           proof?.connId === session.connId && proof.workerHost.persona?.workerType === "managed";
+        const configured = Object.entries(
+          context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices ?? {},
+        ).find(([, binding]) => binding.workerType === "managed" && binding.deviceId === nodeId);
+        if (
+          !proof &&
+          configured?.[1].workspacePath &&
+          canRequestNodeLauncherRefresh(context.nodeRegistry, session)
+        ) {
+          recoverManagedBinding = {
+            agentId: configured[0],
+            workspacePath: configured[1].workspacePath,
+          };
+        }
         const capable =
-          managed &&
-          (proof.workerHost.forceReinstall === true ||
-            canRequestNodeLauncherRefresh(context.nodeRegistry, session));
+          recoverManagedBinding !== undefined ||
+          (managed &&
+            (proof.workerHost.forceReinstall === true ||
+              canRequestNodeLauncherRefresh(context.nodeRegistry, session)));
         if (!capable) {
           respond(
             false,
@@ -824,7 +883,7 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
           respond(true, { nodeId, requestId }, undefined);
         },
         undefined,
-        { force: params.force === true },
+        { force: params.force === true, recoverManagedBinding },
       );
     });
   },

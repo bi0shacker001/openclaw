@@ -1,3 +1,5 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ConfigSnapshot } from "../api/types.ts";
 import { routeIdFromPath } from "../app-route-paths.ts";
 import { t } from "../i18n/index.ts";
 import { registerAgentCreationEnglish } from "../i18n/locales/en-agent-creation.ts";
@@ -91,6 +93,28 @@ export async function createApplicationAgent(
     const { agentId, onboarding } = result;
     const sessionKey = onboarding.sessionKey;
     creation.admitted = true;
+    if (onboarding.status === "error") {
+      let needsDevice = false;
+      try {
+        const snapshot = await client.request<ConfigSnapshot>("config.get", {});
+        const workers = snapshot.runtimeConfig?.cloudWorkers;
+        const bindings = isRecord(workers) ? workers.requiredAgentDevices : undefined;
+        needsDevice = isRecord(bindings) && !Object.hasOwn(bindings, agentId);
+      } catch {
+        // Keep the original onboarding error when the policy cannot be read.
+      }
+      if (needsDevice && context.gateway.snapshot.client === client) {
+        if (ownsForeground()) {
+          context.navigate("devices");
+        }
+        showToast({
+          severity: "warning",
+          message: t("agentChip.creationNeedsDevice", { agent: name }),
+          durationMs: 12_000,
+        });
+        return;
+      }
+    }
     const foreground = ownsForeground();
     patchSettings(
       {

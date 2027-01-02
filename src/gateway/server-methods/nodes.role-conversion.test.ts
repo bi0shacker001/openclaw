@@ -125,6 +125,27 @@ it("creates the native exact bundle profile only on managed commit, never overwr
   expect(conflict).toEqual(before);
 });
 
+it("can bind the implicit main persona without requiring a prior chat or explicit roster", () => {
+  const config: OpenClawConfig = {};
+  projectConvertedBinding(
+    config,
+    { ...conversion, agentId: "main", profileId: "managed-main" },
+    workspacePath,
+  );
+  expect(config.cloudWorkers?.requiredAgentDevices?.main).toMatchObject({
+    workerType: "managed",
+    deviceId: nodeId,
+    workspacePath,
+  });
+  expect(() =>
+    projectConvertedBinding(
+      { agents: { entries: {} } },
+      { ...conversion, agentId: "main", profileId: "managed-main" },
+      workspacePath,
+    ),
+  ).toThrow();
+});
+
 async function requestConversion(
   h: NodeEventHarness,
   client: ReturnType<NodeEventHarness["register"]>,
@@ -218,62 +239,70 @@ it.each([true, false])(
   },
 );
 
-it.each([true, false])("rechecks the legacy persona after updating (%s)", async (same) => {
-  const h = new NodeEventHarness();
-  const config = cfg();
-  config.cloudWorkers!.requiredAgentDevices = {
-    fixture: { workerType: "persona", profileId: "selected", deviceId: nodeId, workspacePath },
-  };
-  Object.assign(h.context, { getRuntimeConfig: () => config });
-  const old = h.register("old", nodeId, "node-host", "linux", {
-    version: "2026.11.1",
-    commands: [NODE_UPDATE_COMMAND],
-  });
-  publishPersona(h, "old", "persona");
-  const send = vi.spyOn(old.socket, "send");
-  const pending = invokeNodeRequest(
-    nodeRoleConversionHandlers["node.role.convert"]!,
-    h.context,
-    createClient(["operator.admin"]),
-    "node.role.convert",
-    { nodeId, agentId: "fixture", profileId: "selected", mode: "managed" },
-  );
-  await vi.waitFor(() => expect(send).toHaveBeenCalled());
-  const update = JSON.parse(String(send.mock.calls[0]![0])).payload;
-  expect(update.command).toBe(NODE_UPDATE_COMMAND);
-  h.nodeRegistry.handleInvokeResult({
-    id: update.id,
-    nodeId,
-    connId: "old",
-    ok: true,
-    payloadJSON: JSON.stringify({ requestId: "upgrade" }),
-  });
-  const fresh = h.register("fresh", nodeId, "node-host", "linux", {
-    version: VERSION,
-    commands: [NODE_ROLE_CONVERT_COMMAND],
-  });
-  publishPersona(h, "fresh", "persona", same ? workspacePath : "/home/other/workspace");
-  const next = vi.spyOn(fresh.socket, "send");
-  if (same) {
-    await vi.waitFor(() => expect(next).toHaveBeenCalledTimes(1));
-    const convert = JSON.parse(String(next.mock.calls[0]![0])).payload;
-    expect(convert.command).toBe(NODE_ROLE_CONVERT_COMMAND);
-    h.nodeRegistry.handleInvokeResult({
-      id: convert.id,
-      nodeId,
-      connId: "fresh",
-      ok: true,
-      payloadJSON: convert.paramsJSON,
+it.each([
+  { same: true, reportedBeforeUpdate: true },
+  { same: false, reportedBeforeUpdate: true },
+  { same: true, reportedBeforeUpdate: false },
+  { same: false, reportedBeforeUpdate: false },
+])(
+  "rechecks the legacy persona after updating ($same, $reportedBeforeUpdate)",
+  async ({ same, reportedBeforeUpdate }) => {
+    const h = new NodeEventHarness();
+    const config = cfg();
+    config.cloudWorkers!.requiredAgentDevices = {
+      fixture: { workerType: "persona", profileId: "selected", deviceId: nodeId, workspacePath },
+    };
+    Object.assign(h.context, { getRuntimeConfig: () => config });
+    const old = h.register("old", nodeId, "node-host", "linux", {
+      version: "2026.11.1",
+      commands: [NODE_UPDATE_COMMAND],
     });
-  }
-  await pending;
-  if (!same) {
-    expect(next).not.toHaveBeenCalled();
-  }
-  expect(readNodeRoleConversionStatus(h.nodeRegistry, nodeId)?.phase).toBe(
-    same ? "restarting" : "failed",
-  );
-});
+    if (reportedBeforeUpdate) publishPersona(h, "old", "persona");
+    const send = vi.spyOn(old.socket, "send");
+    const pending = invokeNodeRequest(
+      nodeRoleConversionHandlers["node.role.convert"]!,
+      h.context,
+      createClient(["operator.admin"]),
+      "node.role.convert",
+      { nodeId, agentId: "fixture", profileId: "selected", mode: "managed" },
+    );
+    await vi.waitFor(() => expect(send).toHaveBeenCalled());
+    const update = JSON.parse(String(send.mock.calls[0]![0])).payload;
+    expect(update.command).toBe(NODE_UPDATE_COMMAND);
+    h.nodeRegistry.handleInvokeResult({
+      id: update.id,
+      nodeId,
+      connId: "old",
+      ok: true,
+      payloadJSON: JSON.stringify({ requestId: "upgrade" }),
+    });
+    const fresh = h.register("fresh", nodeId, "node-host", "linux", {
+      version: VERSION,
+      commands: [NODE_ROLE_CONVERT_COMMAND],
+    });
+    publishPersona(h, "fresh", "persona", same ? workspacePath : "/home/other/workspace");
+    const next = vi.spyOn(fresh.socket, "send");
+    if (same) {
+      await vi.waitFor(() => expect(next).toHaveBeenCalledTimes(1));
+      const convert = JSON.parse(String(next.mock.calls[0]![0])).payload;
+      expect(convert.command).toBe(NODE_ROLE_CONVERT_COMMAND);
+      h.nodeRegistry.handleInvokeResult({
+        id: convert.id,
+        nodeId,
+        connId: "fresh",
+        ok: true,
+        payloadJSON: convert.paramsJSON,
+      });
+    }
+    await pending;
+    if (!same) {
+      expect(next).not.toHaveBeenCalled();
+    }
+    expect(readNodeRoleConversionStatus(h.nodeRegistry, nodeId)?.phase).toBe(
+      same ? "restarting" : "failed",
+    );
+  },
+);
 
 it("only commits the exact new authenticated node binding once, and demotes after its own reconnect", async () => {
   const h = new NodeEventHarness();

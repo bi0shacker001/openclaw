@@ -11,6 +11,7 @@ export function nodeRoleSelections(
   nodeId: string,
   managedAgentId?: string,
 ): NodeRoleSelection[] {
+  if (!config) return [];
   const workers = record(config?.cloudWorkers);
   const profiles = record(workers.profiles);
   const bindings = record(workers.requiredAgentDevices);
@@ -42,7 +43,7 @@ export function nodeRoleSelections(
     ? Object.keys(record(agents.entries))
     : Array.isArray(legacy)
       ? legacy.map((v) => record(v).id).filter((v): v is string => typeof v === "string")
-      : [];
+      : ["main"];
   return ids
     .filter((id) => !Object.hasOwn(bindings, id) && (!managedAgentId || managedAgentId === id))
     .flatMap((agentId) => {

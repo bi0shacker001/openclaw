@@ -34,6 +34,7 @@ async function fixture(
   options: {
     verification?: Promise<{ ok: boolean; error?: string }>;
     onboardingError?: string;
+    requiresDevice?: boolean;
   } = {},
 ) {
   const toast = document.createElement("openclaw-toast-host");
@@ -55,6 +56,9 @@ async function fixture(
       return {
         exists: true,
         valid: true,
+        ...(options.requiresDevice
+          ? { runtimeConfig: { cloudWorkers: { requiredAgentDevices: { main: {} } } } }
+          : {}),
         sourceConfig: {
           agents: {
             entries: Object.fromEntries(roster.agents.map(({ id, name }) => [id, { name }])),
@@ -118,7 +122,7 @@ async function fixture(
     listen: () => () => undefined,
   };
   const router = createRouter<RouteId, ApplicationContext>({
-    routes: (["chat", "usage"] as const).map((id) =>
+    routes: (["chat", "usage", "devices"] as const).map((id) =>
       definePage({
         ...routePageSpec(id),
         component: () => ({ renderSolid: () => null }),
@@ -168,6 +172,17 @@ async function fixture(
 }
 
 describe("application agent creation", () => {
+  it("opens Devices for a created persona that still needs its required node", async () => {
+    const { context, navigate, roster } = await fixture({
+      requiresDevice: true,
+      onboardingError:
+        "Assign a managed node in Devices before starting this persona's first chat.",
+    });
+    await createApplicationAgent(context, { name: "Scout", avatar: null });
+    expect(roster.agents.some((agent) => agent.name === "Scout")).toBe(true);
+    expect(navigate).toHaveBeenCalledWith("devices");
+  });
+
   it.each([
     ["read-only", "You need admin access to create an agent."],
     ["unadvertised", "This Gateway doesn’t support agent creation."],

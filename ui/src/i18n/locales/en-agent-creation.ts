@@ -18,6 +18,8 @@ const enAgentCreation = {
     creationFailed: "Couldn’t create an agent. Check your account in Models and try again. {error}",
     chatStartFailed:
       "Your agent was created. Couldn’t send its first message. Open its session to continue. {error}",
+    creationNeedsDevice:
+      "{agent} was created. In Devices, convert a node and select this agent before starting its first chat.",
   },
 } satisfies TranslationMap;
 

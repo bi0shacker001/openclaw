@@ -142,6 +142,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
     let preparation: PreparedAgentOnboarding | undefined;
+    let awaitingDeviceAgentId: string | undefined;
     if (params.onboarding) {
       const identity = validateAgentIdInput(params.agentId ?? params.name, {
         displayName: params.name,
@@ -150,15 +151,23 @@ export const agentsHandlers: GatewayRequestHandlers = {
         respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, identity.message));
         return;
       }
-      try {
-        diagnostics?.mark("inference");
-        preparation = await prepareAgentOnboarding(options, identity.agentId, params);
-      } catch (error) {
-        respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)));
-        return;
+      const bindings = context.getRuntimeConfig().cloudWorkers?.requiredAgentDevices;
+      if (bindings !== undefined && !Object.hasOwn(bindings, identity.agentId)) {
+        awaitingDeviceAgentId = identity.agentId;
+      } else {
+        try {
+          diagnostics?.mark("inference");
+          preparation = await prepareAgentOnboarding(options, identity.agentId, params);
+        } catch (error) {
+          respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)));
+          return;
+        }
       }
     }
-    const application = createAgentConfigApplication(respond, !preparation);
+    const application = createAgentConfigApplication(
+      respond,
+      !preparation && !awaitingDeviceAgentId,
+    );
     try {
       diagnostics?.mark("persistAgent");
       const result = await createAgentConfigEntry(
@@ -209,30 +218,41 @@ export const agentsHandlers: GatewayRequestHandlers = {
       diagnostics?.mark("applyConfig");
       let applicationError: string | undefined;
       const applied = await application.confirm(
-        preparation
+        preparation || awaitingDeviceAgentId
           ? (message) => {
               applicationError = message;
             }
           : undefined,
       );
-      if (!applied && !preparation) {
+      if (!applied && !preparation && !awaitingDeviceAgentId) {
         return;
       }
       if (applied) {
         diagnostics?.mark("createChat");
       }
-      let onboarding = preparation
-        ? applicationError
-          ? {
-              status: "error" as const,
-              sessionKey: resolveAgentMainSessionKey({
-                cfg: context.getRuntimeConfig(),
-                agentId: result.agentId,
-              }),
-              error: applicationError,
-            }
-          : await completeAgentOnboarding(options, result.agentId)
-        : undefined;
+      let onboarding = awaitingDeviceAgentId
+        ? {
+            status: "error" as const,
+            sessionKey: resolveAgentMainSessionKey({
+              cfg: context.getRuntimeConfig(),
+              agentId: result.agentId,
+            }),
+            error:
+              applicationError ??
+              "Assign a managed node in Devices before starting this persona's first chat.",
+          }
+        : preparation
+          ? applicationError
+            ? {
+                status: "error" as const,
+                sessionKey: resolveAgentMainSessionKey({
+                  cfg: context.getRuntimeConfig(),
+                  agentId: result.agentId,
+                }),
+                error: applicationError,
+              }
+            : await completeAgentOnboarding(options, result.agentId)
+          : undefined;
       let onboardingOperatorAuthority:
         | Awaited<ReturnType<typeof prepareGatewayOperatorRunAuthority>>
         | undefined;

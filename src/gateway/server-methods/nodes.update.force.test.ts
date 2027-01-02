@@ -210,6 +210,71 @@ describe("forced same-version node update", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("refreshes an explicitly bound node without current proof, then requires its exact managed identity", async () => {
+    const h = new NodeEventHarness();
+    h.context.getRuntimeConfig = () => ({
+      cloudWorkers: {
+        requiredAgentDevices: {
+          "agent-1": {
+            workerType: "managed",
+            profileId: "agent-1",
+            deviceId: "node-1",
+            workspacePath: "/work/agent-1",
+          },
+        },
+      },
+    });
+    const old = h.register("old", "node-1", "node-host", "linux", {
+      version: VERSION,
+      sessionCommandsCeiling: [NODE_UPDATE_COMMAND, NODE_LAUNCHER_REFRESH_COMMAND],
+    });
+    const send = vi.spyOn(old.socket, "send");
+    const pending = requestForce(h);
+    await vi.waitFor(() => expect(send).toHaveBeenCalled());
+    const refresh = sentInvoke(send);
+    expect(refresh.command).toBe(NODE_LAUNCHER_REFRESH_COMMAND);
+    const requestId = JSON.parse(refresh.paramsJSON).requestId;
+    h.nodeRegistry.handleInvokeResult({
+      id: refresh.id,
+      nodeId: "node-1",
+      connId: "old",
+      ok: true,
+      payloadJSON: JSON.stringify({ requestId, phase: "restarting" }),
+    });
+    expect(await pending).toHaveBeenCalledWith(true, { nodeId: "node-1", requestId }, undefined);
+    const refreshed = h.register("refreshed", "node-1", "node-host", "linux", {
+      version: VERSION,
+      sessionCommandsCeiling: [NODE_UPDATE_COMMAND, NODE_ROLE_CONVERT_COMMAND],
+    });
+    const updateSend = vi.spyOn(refreshed.socket, "send");
+    await reportManaged(h, refreshed);
+    await vi.waitFor(() => expect(updateSend).toHaveBeenCalled(), { timeout: 4000 });
+    const update = sentInvoke(updateSend);
+    expect(update.command).toBe(NODE_UPDATE_COMMAND);
+    expect(JSON.parse(update.paramsJSON)).toEqual({ targetVersion: VERSION, force: true });
+    h.nodeRegistry.handleInvokeResult({
+      id: update.id,
+      nodeId: "node-1",
+      connId: "refreshed",
+      ok: true,
+      payloadJSON: JSON.stringify({ requestId: "forced-after-recovery", force: true }),
+    });
+  });
+
+  it("does not refresh an unbound node without current managed proof", async () => {
+    const h = new NodeEventHarness();
+    const old = h.register("old", "node-1", "node-host", "linux", {
+      version: VERSION,
+      sessionCommandsCeiling: [NODE_UPDATE_COMMAND, NODE_LAUNCHER_REFRESH_COMMAND],
+    });
+    const send = vi.spyOn(old.socket, "send");
+    send.mockClear();
+    expectNodeFailure(await requestForce(h), {
+      message: expect.stringContaining("managed node that has reported"),
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("recovers a managed node on an old supervisor through the native launcher refresh, then forces the reinstall", async () => {
     const h = new NodeEventHarness();
     const old = h.register("old", "node-1", "node-host", "linux", {
