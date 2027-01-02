@@ -4,6 +4,7 @@ import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveProfileGatewayPort } from "../cli/profile-utils.js";
 import { commissionManagedGatewayProfile } from "./managed-gateway-profile-commission.js";
+import { prepareManagedNodeConversion } from "./managed-node-conversion.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 async function fixture() {
@@ -100,4 +101,31 @@ it("does not adopt or rewrite a Gateway that refuses takeover", async () => {
   await fs.writeFile(configPath, optedOut);
   await expect(commissionManagedGatewayProfile(input)).rejects.toThrow("refuses managed takeover");
   expect(await fs.readFile(configPath, "utf8")).toBe(optedOut);
+});
+
+it("commissions a never-used ordinary node after conversion initializes its local workspace", async () => {
+  const f = await fixture();
+  await fs.mkdir(f.env.OPENCLAW_STATE_DIR, { mode: 0o700 });
+  const workspacePath = path.join(f.env.OPENCLAW_STATE_DIR, "workspace");
+  const role = prepareManagedNodeConversion(
+    {
+      requestId: "93438421-154a-4107-9abe-77a1851b03ae",
+      expectedMode: "ordinary",
+      mode: "managed",
+      agentId: "synthetic",
+    },
+    { env: f.env, localWorkspacePath: workspacePath },
+  );
+  expect(role).toMatchObject({ mode: "managed", agentId: "synthetic", workspacePath });
+  expect((await fs.stat(workspacePath)).mode & 0o777).toBe(0o700);
+  const profile = await commissionManagedGatewayProfile({
+    agentId: role.agentId!,
+    workspacePath: role.workspacePath,
+    env: f.env,
+  });
+  const config = JSON.parse(
+    await fs.readFile(path.join(f.home, `.openclaw-${profile}/openclaw.json`), "utf8"),
+  );
+  expect(config.agents.entries.synthetic.workspace).toBe(workspacePath);
+  expect(config.gateway).toMatchObject({ mode: "local", bind: "loopback" });
 });
