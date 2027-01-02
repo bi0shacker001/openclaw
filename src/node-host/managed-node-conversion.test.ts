@@ -1,4 +1,15 @@
 import assert from "node:assert/strict";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
+import { tmpdir, userInfo } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   applyManagedNodeRole,
@@ -124,4 +135,56 @@ test("adopts the exact legacy persona without weakening its SELinux isolation", 
       prepareManagedNodeConversion(manage, { ...base, env: { ...env, ...change } }),
     );
   }
+});
+
+test("initializes a never-used ordinary node's exact private local workspace during conversion", (t) => {
+  if (process.platform !== "linux" || userInfo().uid === 0 || userInfo().gid === 0) {
+    t.skip("requires a non-root Linux service account");
+    return;
+  }
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "openclaw-managed-workspace-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const state = join(root, "state");
+  mkdirSync(state, { mode: 0o700 });
+  const workspace = join(state, "workspace");
+  const context = { env: {}, localWorkspacePath: workspace };
+  const role = prepareManagedNodeConversion(manage, context);
+  assert.equal(role.workspacePath, workspace);
+  assert.equal(statSync(workspace).mode & 0o777, 0o700);
+  assert.equal(statSync(workspace).uid, userInfo().uid);
+  assert.deepEqual(prepareManagedNodeConversion(manage, context), role);
+
+  const publicParent = join(root, "public");
+  mkdirSync(publicParent, { mode: 0o755 });
+  assert.throws(
+    () =>
+      prepareManagedNodeConversion(manage, {
+        ...context,
+        localWorkspacePath: join(publicParent, "workspace"),
+      }),
+    /private service-owned directory/,
+  );
+  const nested = join(publicParent, "private");
+  mkdirSync(nested, { mode: 0o700 });
+  // An unsafe ancestor is rejected even if the immediate parent is private.
+  // Explicit chmod avoids inheriting a restrictive process umask.
+  chmodSync(publicParent, 0o777);
+  assert.throws(
+    () =>
+      prepareManagedNodeConversion(manage, {
+        ...context,
+        localWorkspacePath: join(nested, "workspace"),
+      }),
+    /unsafe ancestor/,
+  );
+  const alias = join(root, "alias");
+  symlinkSync(state, alias);
+  assert.throws(
+    () =>
+      prepareManagedNodeConversion(manage, {
+        ...context,
+        localWorkspacePath: join(alias, "missing"),
+      }),
+    /private service-owned directory/,
+  );
 });

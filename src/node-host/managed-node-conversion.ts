@@ -1,6 +1,6 @@
-import { realpathSync, statSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { userInfo } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 
 export type ManagedNodeMode = "ordinary" | "managed";
 export type ManagedNodeConversionRequest = {
@@ -149,7 +149,56 @@ export function prepareManagedNodeConversion(
   if (!workspacePath || workspacePath === "/" || resolve(workspacePath) !== workspacePath) {
     throw new Error("The existing local workspace is not a canonical absolute directory");
   }
-  const info = (context.inspectWorkspace ?? inspectRealWorkspace)(workspacePath);
+  let info: ReturnType<typeof inspectRealWorkspace>;
+  try {
+    info = (context.inspectWorkspace ?? inspectRealWorkspace)(workspacePath);
+  } catch (error) {
+    // A never-used ordinary node may have no workspace until its first chat.
+    // Only initialize its locally resolved path under an existing, private,
+    // account-owned parent. Never create a caller-supplied path, follow a
+    // symlink, or synthesize a missing separately provisioned SELinux workspace.
+    if (
+      (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+      configured ||
+      request.mode !== "managed" ||
+      context.inspectWorkspace
+    ) {
+      throw error;
+    }
+    const parent = inspectRealWorkspace(dirname(workspacePath));
+    if (
+      parent.realPath !== dirname(workspacePath) ||
+      !parent.directory ||
+      parent.uid !== account.uid ||
+      parent.gid !== account.gid ||
+      (parent.mode & 0o777) !== 0o700
+    ) {
+      throw new Error(
+        "Cannot initialize a managed workspace outside a private service-owned directory",
+      );
+    }
+    // Reject unsafe ancestors as well as the immediate parent. Root-owned
+    // sticky directories (for example /tmp) prevent other users replacing
+    // an account-owned child; other writable ancestors are not acceptable.
+    let ancestorPath = dirname(dirname(workspacePath));
+    for (;;) {
+      const ancestor = inspectRealWorkspace(ancestorPath);
+      if (
+        ancestor.realPath !== ancestorPath ||
+        !ancestor.directory ||
+        (ancestor.uid !== 0 && ancestor.uid !== account.uid) ||
+        ((ancestor.mode & 0o022) !== 0 && !(ancestor.uid === 0 && (ancestor.mode & 0o1000) !== 0))
+      ) {
+        throw new Error("Cannot initialize a managed workspace beneath an unsafe ancestor");
+      }
+      if (ancestorPath === "/") break;
+      ancestorPath = dirname(ancestorPath);
+    }
+    // Nonrecursive, exclusive creation refuses concurrent symlinks and
+    // preserves existing files; inspect again before proceeding.
+    mkdirSync(workspacePath, { mode: 0o700 });
+    info = inspectRealWorkspace(workspacePath);
+  }
   if (
     info.realPath !== workspacePath ||
     !info.directory ||
